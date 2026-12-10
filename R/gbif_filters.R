@@ -30,7 +30,8 @@ gbif_filter_registry <- function() {
   for (nm in c("eventDate", "lastInterpreted")) reg[[nm]] <- list(type = "range", kind = "date")
   for (nm in c("scientificName", "datasetKey", "typeStatus", "recordNumber", "recordedBy",
                "institutionCode", "collectionCode", "catalogNumber", "stateProvince", "waterBody",
-               "locality", "issue", "establishmentMeans", "protocol", "publishingOrg", "gadmGid")) {
+               "locality", "issue", "establishmentMeans", "protocol", "publishingOrg", "gadmGid",
+               "eventId", "parentEventId", "samplingProtocol", "sampleSizeUnit")) {
     reg[[nm]] <- list(type = "character")
   }
   reg

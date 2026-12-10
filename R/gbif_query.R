@@ -69,7 +69,8 @@ build_gbif_query <- function(area_id, geometry, filters, query_cfg) {
     page_size = query_cfg$page_size,
     max_retries = query_cfg$max_retries,
     retry_wait_seconds = query_cfg$retry_wait_seconds,
-    download = list(wait_minutes = query_cfg$download_wait_minutes,
+    download = list(format = toupper(query_cfg$format %||% "simple_csv"), dataset_type = query_cfg$dataset_type,
+                    wait_minutes = query_cfg$download_wait_minutes,
                     poll_seconds = query_cfg$download_poll_seconds,
                     keep_zip = query_cfg$keep_download_zip)
   )

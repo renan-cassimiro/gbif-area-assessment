@@ -9,7 +9,7 @@
 .GBIF_NS <- "http://rs.gbif.org/terms/1.0/"
 .DC_NS <- "http://purl.org/dc/terms/"
 
-.DC_TERMS <- c("type", "modified", "language", "license", "rightsHolder", "accessRights", "bibliographicCitation", "references")
+.DC_TERMS <- c("type", "modified", "language", "license", "rightsHolder", "accessRights", "bibliographicCitation", "references", "publisher")
 .DWC_ONLY <- c(
   "institutionID", "collectionID", "datasetID", "institutionCode", "collectionCode", "datasetName", "ownerInstitutionCode",
   "basisOfRecord", "informationWithheld", "dataGeneralizations", "dynamicProperties",
@@ -35,14 +35,24 @@
   "nameAccordingTo", "namePublishedIn", "namePublishedInYear", "higherClassification", "kingdom", "phylum", "class", "order",
   "superfamily", "family", "subfamily", "tribe", "subtribe", "genus", "genericName", "subgenus", "infragenericEpithet",
   "specificEpithet", "infraspecificEpithet", "cultivarEpithet", "taxonRank", "verbatimTaxonRank", "scientificNameAuthorship",
-  "vernacularName", "nomenclaturalCode", "taxonomicStatus", "nomenclaturalStatus", "taxonRemarks")
+  "vernacularName", "nomenclaturalCode", "taxonomicStatus", "nomenclaturalStatus", "taxonRemarks",
+  "eventType", "materialEntityID", "materialEntityRemarks", "materialSampleID", "verbatimLabel", "previousIdentifications",
+  "associatedOrganisms", "organismRemarks", "geologicalContextID", "earliestEonOrLowestEonothem", "latestEonOrHighestEonothem",
+  "earliestEraOrLowestErathem", "latestEraOrHighestErathem", "earliestPeriodOrLowestSystem", "latestPeriodOrHighestSystem",
+  "earliestEpochOrLowestSeries", "latestEpochOrHighestSeries", "earliestAgeOrLowestStage", "latestAgeOrHighestStage",
+  "lowestBiostratigraphicZone", "highestBiostratigraphicZone", "lithostratigraphicTerms", "group", "formation", "member", "bed")
 # GBIF-specific interpreted columns found in GBIF downloads (term URIs follow GBIF's namespace)
 .GBIF_ONLY <- c(
   "gbifID", "datasetKey", "publishingOrgKey", "publishingCountry", "taxonKey", "acceptedTaxonKey", "kingdomKey", "phylumKey",
   "classKey", "orderKey", "familyKey", "genusKey", "subgenusKey", "speciesKey", "species", "acceptedScientificName",
   "verbatimScientificName", "issue", "mediaType", "lastInterpreted", "lastParsed", "lastCrawled", "protocol", "repatriated",
   "elevation", "elevationAccuracy", "depth", "depthAccuracy", "hasCoordinate", "hasGeospatialIssue", "projectId", "isSequenced",
-  "typifiedName")
+  "typifiedName", "superfamilyKey", "subfamilyKey", "tribeKey", "subtribeKey", "hasGeospatialIssues", "isInvasive",
+  "relativeOrganismQuantity", "gbifRegion", "publishedByGbifRegion", "iucnRedListCategory", "distanceFromCentroidInMeters",
+  "taxonomicIssue", "nonTaxonomicIssue", "level0Gid", "level0Name", "level1Gid", "level1Name", "level2Gid", "level2Name",
+  "level3Gid", "level3Name")
+# column names that differ in capitalisation from the term they stand for
+.TERM_ALIASES <- c(projectID = "projectId")
 
 #' Map column names to term URIs
 #'
@@ -50,10 +60,11 @@
 #' @return A named character vector of URIs (`NA` for columns without a known term).
 #' @keywords internal
 dwc_term_uris <- function(cols) {
+  term <- ifelse(cols %in% names(.TERM_ALIASES), unname(.TERM_ALIASES[cols]), cols)
   uri <- rep(NA_character_, length(cols))
-  uri[cols %in% .DWC_ONLY] <- paste0(.DWC_NS, cols[cols %in% .DWC_ONLY])
-  uri[cols %in% .GBIF_ONLY] <- paste0(.GBIF_NS, cols[cols %in% .GBIF_ONLY])
-  uri[cols %in% .DC_TERMS] <- paste0(.DC_NS, cols[cols %in% .DC_TERMS])
+  uri[term %in% .DWC_ONLY] <- paste0(.DWC_NS, term[term %in% .DWC_ONLY])
+  uri[term %in% .GBIF_ONLY] <- paste0(.GBIF_NS, term[term %in% .GBIF_ONLY])
+  uri[term %in% .DC_TERMS] <- paste0(.DC_NS, term[term %in% .DC_TERMS])
   stats::setNames(uri, cols)
 }
 
@@ -73,16 +84,38 @@ dwc_term_uris <- function(cols) {
   gsub("\t", "\\t", x, fixed = TRUE)
 }
 
-# Vectorised per-row JSON object for a data frame of extra columns
+# Vectorised per-row JSON object for a data frame of extra columns. Missing/empty values are
+# omitted from each row; rows without any value give "" (empty cell).
 .json_rows <- function(df) {
+  sep <- "\001"
   pieces <- lapply(names(df), function(nm) {
     v <- df[[nm]]
-    val <- if (is.numeric(v)) ifelse(is.na(v), "null", format(v, digits = 15, trim = TRUE, scientific = FALSE))
-           else if (is.logical(v)) ifelse(is.na(v), "null", ifelse(v, "true", "false"))
-           else ifelse(is.na(v), "null", paste0("\"", .json_string(as.character(v)), "\""))
-    paste0("\"", .json_string(nm), "\":", val)
+    miss <- is.na(v) | (is.character(v) & !nzchar(trimws(as.character(v))))
+    val <- if (is.numeric(v)) format(v, digits = 15, trim = TRUE, scientific = FALSE)
+           else if (is.logical(v)) ifelse(v, "true", "false")
+           else paste0("\"", .json_string(gsub(sep, "", as.character(v), fixed = TRUE)), "\"")
+    ifelse(miss, "", paste0("\"", .json_string(gsub(sep, "", nm, fixed = TRUE)), "\":", val))
   })
-  paste0("{", do.call(paste, c(pieces, sep = ",")), "}")
+  s <- do.call(paste, c(pieces, sep = sep))
+  s <- gsub(paste0(sep, "{2,}"), sep, s)
+  s <- gsub(paste0("^", sep, "|", sep, "$"), "", s)
+  s <- gsub(sep, ",", s, fixed = TRUE)
+  ifelse(nzchar(s), paste0("{", s, "}"), "")
+}
+
+# Merge extra columns into an existing dynamicProperties column without losing it:
+# JSON objects are merged key by key; non-JSON text is kept under "dynamicProperties_source".
+.merge_dynamic <- function(existing, extra_json) {
+  ex <- ifelse(is.na(existing), "", trimws(as.character(existing)))
+  has_x <- nzchar(extra_json)
+  inner <- ifelse(has_x, substr(extra_json, 2, nchar(extra_json) - 1), "")
+  is_obj <- startsWith(ex, "{") & endsWith(ex, "}") & nchar(ex) > 2
+  is_txt <- nzchar(ex) & !is_obj
+  out <- ex
+  k <- !nzchar(ex) & has_x; out[k] <- extra_json[k]
+  m <- is_obj & has_x; out[m] <- paste0("{", inner[m], ",", substr(ex[m], 2, nchar(ex[m]) - 1), "}")
+  t <- is_txt & has_x; out[t] <- paste0("{", inner[t], ",\"dynamicProperties_source\":\"", .json_string(ex[t]), "\"}")
+  out
 }
 
 .to_chr <- function(v) {
@@ -151,7 +184,8 @@ dwc_term_uris <- function(cols) {
 #'
 #' The core is `occurrence.txt` (tab-delimited, header row); `gbifID` is the core
 #' id (it must be unique and present). Columns without a known term are stored as
-#' JSON in `dynamicProperties`, except the constant `area_id`. `eml.xml` carries
+#' JSON in `dynamicProperties` (merged with the existing `dynamicProperties` values when the column already exists), except the constant `area_id`;
+#' no column is dropped. `eml.xml` carries
 #' the dataset metadata and the processing provenance; `provenance.yaml` holds the
 #' same provenance in machine-readable form. Refuses to overwrite an existing zip.
 #' Term URIs of GBIF-specific columns use GBIF's namespace; validate the archive
@@ -168,6 +202,12 @@ dwc_term_uris <- function(cols) {
 #' @return A list with `zip`, `n_records`, `mapped_columns`, `dynamic_columns`.
 #' @export
 write_dwca <- function(records, dir, area_id, cfg, prov, prefix = "") {
+  for (k in names(cfg)) {
+    if (is.character(cfg[[k]]) && length(cfg[[k]]) == 1 && tolower(trimws(cfg[[k]])) == "null") {
+      lg_warn("output.darwin_core.", k, " is the text 'null' (quoted in the YAML); treated as not set. Use null without quotes or remove the key.")
+      cfg[[k]] <- NULL
+    }
+  }
   df <- if (inherits(records, "sf")) sf::st_drop_geometry(records) else as.data.frame(records)
   df$area_id <- NULL
   if (!"gbifID" %in% names(df)) stop("Darwin Core output needs a gbifID column to use as the core id.", call. = FALSE)
@@ -175,16 +215,17 @@ write_dwca <- function(records, dir, area_id, cfg, prov, prefix = "") {
   uris <- dwc_term_uris(names(df))
   known <- names(df)[!is.na(uris)]
   extra <- setdiff(names(df), known)
-  if (length(extra) && "dynamicProperties" %in% known) {
-    lg_warn("Columns without a Darwin Core term were dropped (dynamicProperties already in use): ", paste(extra, collapse = ", "))
-    extra <- character()
-  }
   cols <- c("gbifID", setdiff(known, "gbifID"))
   out <- lapply(df[cols], .to_chr)
   if (length(extra)) {
-    out$dynamicProperties <- .json_rows(df[extra])
-    cols <- c(cols, "dynamicProperties")
-    lg_info("Darwin Core: ", length(extra), " column(s) without a term stored in dynamicProperties: ", paste(extra, collapse = ", "))
+    ej <- .json_rows(df[extra])
+    if ("dynamicProperties" %in% cols) {
+      out$dynamicProperties <- .merge_dynamic(df$dynamicProperties, ej)
+    } else {
+      out$dynamicProperties <- ej
+      cols <- c(cols, "dynamicProperties")
+    }
+    lg_info("Darwin Core: ", length(extra), " column(s) without a term merged into dynamicProperties: ", paste(extra, collapse = ", "))
   }
   out <- as.data.frame(out, stringsAsFactors = FALSE, check.names = FALSE)[cols]
 

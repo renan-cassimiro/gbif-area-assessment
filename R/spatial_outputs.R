@@ -37,14 +37,15 @@
 #' @param records_sf Processed records.
 #' @param density Density grid (`sf`) from [calculate_density()].
 #' @param include_records Whether to include the (possibly huge) records layer.
+#' @param events Optional `sf` points with the derived sampling events.
 #' @return A named list of `sf` layers: `areas`, `gbif_records`, `gbif_density`.
 #' @export
-create_spatial_layers <- function(areas, records_sf, density, include_records = TRUE) {
-  if (!include_records) {
-    lg_info("gbif_records layer not written (output.write_records_layer = false)")
-    return(list(areas = areas, gbif_density = density))
-  }
-  list(areas = areas, gbif_records = records_sf, gbif_density = density)
+create_spatial_layers <- function(areas, records_sf, density, include_records = TRUE, events = NULL) {
+  layers <- list(areas = areas)
+  if (include_records) layers$gbif_records <- records_sf else lg_info("gbif_records layer not written (output.write_records_layer = false)")
+  layers$gbif_density <- density
+  if (!is.null(events)) layers$gbif_events <- events
+  layers
 }
 
 #' Write one sf layer as a GeoParquet 1.0 file

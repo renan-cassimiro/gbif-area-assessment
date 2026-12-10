@@ -105,7 +105,8 @@ run_assessment <- function(config_path, root) {
                queried_at = as.character(r$meta$queried_at),
                n_total_without_filters = as.numeric(r$meta$n_total_without_filters %||% NA),
                n_retrieved = NROW(r$records), method = r$meta$method %||% "search",
-               download_doi = as.character(r$meta$download_doi %||% NA), stringsAsFactors = FALSE)
+               download_doi = as.character(r$meta$download_doi %||% NA),
+               download_format = as.character(r$meta$download_format %||% NA), stringsAsFactors = FALSE)
   }))
   lineage$cache_keys <- as.list(stats::setNames(retrieval$cache_key, retrieval$area_id))
   state$lineage <- lineage
@@ -132,6 +133,11 @@ run_assessment <- function(config_path, root) {
     dens <- calculate_density(records_sf, areas, metric_crs, cfg$analysis$density_cell_km)
     list(area = area_m, taxonomic = tax, temporal = temporal, spatial = dens$summary, density = dens$density)
   }, timings)
+  ev <- NULL
+  if (!is.null(cfg$gbif$query$dataset_type) && cfg$gbif$query$dataset_type == "SAMPLING_EVENT") {
+    ev <- run_step("derive sampling events", calculate_event_metrics(records_sf, areas$area_id, cfg$analysis$top_n), timings)
+    lg_info("Sampling events derived: ", nrow(ev$events))
+  }
   comparison <- NULL
   if (nrow(areas) >= 2) {
     comparison <- run_step("compare areas", calculate_comparison(metrics$area, metrics$taxonomic,
@@ -140,7 +146,12 @@ run_assessment <- function(config_path, root) {
 
   # outputs -----------------------------------------------------------------------
   run_step("write spatial layers", {
-    layers <- create_spatial_layers(areas, records_sf, metrics$density, cfg$output$write_records_layer)
+    ev_sf <- NULL
+    if (!is.null(ev) && nrow(ev$events) > 0 && all(c("decimalLongitude", "decimalLatitude") %in% names(ev$events))) {
+      ok <- is.finite(ev$events$decimalLongitude) & is.finite(ev$events$decimalLatitude)
+      if (any(ok)) ev_sf <- sf::st_as_sf(ev$events[ok, ], coords = c("decimalLongitude", "decimalLatitude"), crs = 4326, remove = FALSE)
+    }
+    layers <- create_spatial_layers(areas, records_sf, metrics$density, cfg$output$write_records_layer, ev_sf)
     write_spatial_layers(layers, file.path(run_dir, "spatial"), "gbif_area_assessment", cfg$output$spatial_format)
   }, timings)
   if (isTRUE(cfg$output$darwin_core$enabled)) {
@@ -172,7 +183,8 @@ run_assessment <- function(config_path, root) {
   tables <- c(list(retrieval = retrieval, removed_records = proc$removed,
                    area_summary = metrics$area, taxonomic = metrics$taxonomic,
                    temporal = metrics$temporal, spatial_summary = metrics$spatial),
-              if (!is.null(comparison)) list(comparison = comparison))
+              if (!is.null(comparison)) list(comparison = comparison),
+              if (!is.null(ev)) list(events = ev$events, events_summary = ev$summary, events_protocols = ev$protocols))
   run_step("write tables", write_output_tables(tables, file.path(run_dir, "tables")), timings)
 
   figs <- run_step("create figures", {
@@ -204,7 +216,9 @@ run_assessment <- function(config_path, root) {
     config = cfg, config_effective = cfg_eff, input_mode = a$mode,
     areas = sf::st_drop_geometry(areas), filters_table = filters_table,
     retrieval = retrieval, removed = proc$removed,
-    metrics = metrics[setdiff(names(metrics), "density")], comparison = comparison,
+    metrics = c(metrics[setdiff(names(metrics), "density")], if (!is.null(ev)) list(events = ev[c("summary", "protocols")])), comparison = comparison,
+    dataset_type = cfg$gbif$query$dataset_type,
+    dataset_type_filter = lapply(results, function(r) r$meta$dataset_type_filter),
     figures = figs, warnings = collector$store$msgs, timings = as.list(timings)
   )
   ctx$limitations <- build_limitations(ctx)

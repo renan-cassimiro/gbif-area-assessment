@@ -109,6 +109,14 @@ fig(ctx$figures$temporal)
 fig(ctx$figures$records_by_area); fig(ctx$figures$species_by_area)
 ```
 
+```{r events, results="asis", eval=!is.null(ctx$metrics$events)}
+cat("\n\n# Sampling events\n\n")
+cat("Events are reconstructed from the downloaded occurrences (distinct dataset and eventID); events without occurrences are not included.\n\n")
+tbl(ctx$metrics$events$summary)
+cat("\n\n**Most frequent sampling protocols (events)**\n\n")
+tbl(ctx$metrics$events$protocols)
+```
+
 ```{r comparison, results="asis", eval=!is.null(ctx$comparison)}
 cat("\n\n# Comparison between areas\n\n")
 ct <- ctx$comparison$table

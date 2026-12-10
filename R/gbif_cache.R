@@ -23,7 +23,14 @@ build_cache_key <- function(query) {
     filters = .sort_filters(query$filters),
     null_overrides = sort(names(query$null_overrides))
   )
-  if (identical(query$method, "download")) canon$method <- "download"
+  if (identical(query$method, "download")) {
+    canon$method <- "download"
+    # added only when different from the plain SIMPLE_CSV download, so earlier cache keys stay valid
+    if (!is.null(query$download$dataset_type) || !identical(query$download$format %||% "SIMPLE_CSV", "SIMPLE_CSV")) {
+      canon$format <- query$download$format
+      canon$dataset_type <- query$download$dataset_type
+    }
+  }
   rlang::hash(yaml::as.yaml(canon))
 }
 

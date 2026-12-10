@@ -249,3 +249,58 @@ calculate_comparison <- function(area_metrics, tax, temporal, spatial, records_s
   }))
   list(table = tab, shared_species = shared)
 }
+
+# Sampling events ----------------------------------------------------------------------
+
+.EVENT_COLUMNS <- c("parentEventID", "eventDate", "year", "month", "day", "samplingProtocol", "sampleSizeValue", "sampleSizeUnit",
+                    "samplingEffort", "locality", "decimalLatitude", "decimalLongitude")
+
+#' Sampling events derived from occurrence records
+#'
+#' GBIF downloads are tables of occurrences; events are reconstructed here as the distinct
+#' `(datasetKey, eventID)` pairs of the records in each area, with the event-level fields of
+#' the first record of the group. Events that produced no occurrence inside the area
+#' (e.g. empty samples) cannot appear in this table.
+#'
+#' @param records_sf Processed records (needs `eventID`; `datasetKey` and event fields are used when present).
+#' @param area_ids Area identifiers.
+#' @param top_n Number of sampling protocols listed per area.
+#' @return A list with `events` (one row per event), `summary` (one row per area) and `protocols`.
+#' @export
+calculate_event_metrics <- function(records_sf, area_ids, top_n = 10L) {
+  df <- if (inherits(records_sf, "sf")) sf::st_drop_geometry(records_sf) else as.data.frame(records_sf)
+  empty_events <- data.frame(area_id = character(), datasetKey = character(), eventID = character(), n_records = integer(), n_species = integer(),
+                             stringsAsFactors = FALSE)
+  zero_summary <- data.frame(area_id = area_ids, n_events = 0L, n_datasets = 0L, n_events_with_protocol = 0L, n_events_with_parent = 0L,
+                             median_records_per_event = NA_real_, stringsAsFactors = FALSE)
+  if (!"eventID" %in% names(df)) {
+    lg_warn("Records have no eventID column; no sampling events could be derived")
+    return(list(events = empty_events, summary = zero_summary, protocols = data.frame(area_id = character(), group = character(), n_records = integer(), pct_records = numeric())))
+  }
+  df$eventID <- as.character(df$eventID)
+  if (!"datasetKey" %in% names(df)) df$datasetKey <- NA_character_
+  if (!"species" %in% names(df)) df$species <- NA_character_
+  df <- df[!is.na(df$eventID) & nzchar(df$eventID), , drop = FALSE]
+  if (nrow(df) == 0) {
+    lg_warn("No records with eventID; no sampling events derived")
+    return(list(events = empty_events, summary = zero_summary, protocols = data.frame(area_id = character(), group = character(), n_records = integer(), pct_records = numeric())))
+  }
+  extra <- intersect(.EVENT_COLUMNS, names(df))
+  ev <- df |>
+    dplyr::group_by(.data$area_id, .data$datasetKey, .data$eventID) |>
+    dplyr::summarise(n_records = dplyr::n(), n_species = dplyr::n_distinct(.data$species, na.rm = TRUE),
+                     dplyr::across(dplyr::all_of(extra), dplyr::first), .groups = "drop") |>
+    as.data.frame()
+  has <- function(col) if (col %in% names(ev)) !is.na(ev[[col]]) & nzchar(as.character(ev[[col]])) else rep(FALSE, nrow(ev))
+  summ <- do.call(rbind, lapply(area_ids, function(id) {
+    e <- ev[ev$area_id == id, , drop = FALSE]
+    k <- ev$area_id == id
+    data.frame(area_id = id, n_events = nrow(e), n_datasets = length(unique(e$datasetKey[!is.na(e$datasetKey)])),
+               n_events_with_protocol = sum(has("samplingProtocol") & k), n_events_with_parent = sum(has("parentEventID") & k),
+               median_records_per_event = if (nrow(e)) stats::median(e$n_records) else NA_real_, stringsAsFactors = FALSE)
+  }))
+  protocols <- .top_by_area(if ("samplingProtocol" %in% names(ev)) ev else cbind(ev, samplingProtocol = NA_character_), "samplingProtocol", area_ids, top_n)
+  names(protocols)[names(protocols) == "n_records"] <- "n_events"
+  names(protocols)[names(protocols) == "pct_records"] <- "pct_events"
+  list(events = ev, summary = summ, protocols = protocols)
+}

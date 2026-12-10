@@ -63,3 +63,12 @@ extração "trate corretamente raster em CRS diferente". A v1 segue a regra expl
   Falta: extensão Multimedia, `occurrenceID` como id quando existir, EML com mais campos (ORCID, palavras-chave, projeto), escrita mais rápida para milhões de linhas
   (hoje `write.table`), registro como derived dataset no GBIF.
 - **Associação de runs:** `from_run` liga a filtragem a uma run de assessment; falta um índice central (`runs_index.csv`) e vínculo inverso (assessment -> filtragens).
+
+## Sampling events
+
+- **Eventos sem ocorrência:** o download de ocorrências não os contém. Alternativas a investigar: API/download de eventos do GBIF (existe no site novo; suporte no rgbif não confirmado),
+  download SQL (`occ_download_sql`) e o IPT do publicador.
+- **Tipo de dataset:** se o GBIF passar a aceitar um predicado de tipo de dataset (o rgbif 3.9.0 não tem), trocar a resolução via registro por ele.
+  Hoje a lista de datasets do tipo é buscada a cada download (sem cache próprio).
+- **Darwin Core:** arquivo com núcleo `Event` e extensão `Occurrence` a partir das tabelas de eventos.
+- **Filtragem:** perfis e filtros por evento/protocolo no módulo `filter.R`.

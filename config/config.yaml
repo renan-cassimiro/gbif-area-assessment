@@ -17,11 +17,15 @@ gbif:
   # Só o polígono por padrão; exemplos (descomente se necessário):
   filters:
     # basisOfRecord: [PRESERVED_SPECIMEN]       # dados de curadoria
-    # hasCoordinate: true
     # year: {min: 2000, max: 2026}
+    hasCoordinate: true
+    #kingdomKey: 6
+
 
   query:
     method: "download"              # "download" (occ_download, assíncrono, sem teto) ou "search" (paginado, teto de 100 mil)
+    format: "dwca"            # simple_csv | dwca (dwca traz os campos de evento: eventID, parentEventID, samplingProtocol, sampleSize*...)
+    dataset_type: "SAMPLING_EVENT"              # null | SAMPLING_EVENT (só download; exige format: dwca). Ver README: "Dados de sampling event"
     # --- method: download (exige GBIF_USER, GBIF_PWD, GBIF_EMAIL no ~/.Renviron) ---
     download_wait_minutes: 720      # tempo máximo de espera pelo GBIF; ao estourar, rodar de novo retoma o mesmo pedido
     download_poll_seconds: 30

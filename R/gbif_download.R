@@ -1,6 +1,6 @@
 # GBIF asynchronous occurrence download (occ_download) -------------------------
 
-.DOWNLOAD_FORMAT <- "SIMPLE_CSV"
+.GBIF_DATASET_TYPES <- c("OCCURRENCE", "CHECKLIST", "METADATA", "SAMPLING_EVENT", "MATERIAL_ENTITY")
 .DOWNLOAD_FAILED <- c("CANCELLED", "KILLED", "FAILED", "FILE_ERASED")
 
 #' Check that all filters can be expressed as download predicates
@@ -35,11 +35,16 @@ check_download_filters <- function(filters) {
 #'
 #' @param geometry_wkt WKT of the study area (from [area_to_wkt()]).
 #' @param filters Normalised filters.
+#' @param dataset_type Optional GBIF dataset type. rgbif has no download predicate for the
+#'   dataset type, so for `SAMPLING_EVENT` the request is narrowed to records that have an
+#'   `eventId` (required in sampling-event datasets) and the exact discrimination by dataset
+#'   type is done after the download, from the registry (see [query_gbif_download()]).
 #' @return A list of rgbif predicates.
 #' @export
-build_download_predicates <- function(geometry_wkt, filters) {
+build_download_predicates <- function(geometry_wkt, filters, dataset_type = NULL) {
   reg <- gbif_filter_registry()
   preds <- list(rgbif::pred_within(geometry_wkt))
+  if (identical(dataset_type, "SAMPLING_EVENT")) preds <- c(preds, list(rgbif::pred_notnull("eventId")))
   for (nm in names(filters)) {
     v <- filters[[nm]]
     spec <- reg[[nm]]
@@ -53,6 +58,50 @@ build_download_predicates <- function(geometry_wkt, filters) {
     preds <- c(preds, p)
   }
   preds
+}
+
+#' Dataset keys of a given dataset type, from the GBIF registry
+#'
+#' @param type One of the GBIF dataset types (e.g. `"SAMPLING_EVENT"`).
+#' @param retry A function `retry(fn, what)` that retries transient failures.
+#' @return A character vector of unique dataset keys.
+#' @keywords internal
+fetch_dataset_keys <- function(type, retry) {
+  keys <- character(); start <- 0L
+  repeat {
+    res <- retry(function() rgbif::dataset_search(type = type, limit = 500, start = start), paste0("dataset registry, offset ", start))
+    d <- res$data
+    if (is.null(d) || NROW(d) == 0) break
+    keys <- c(keys, as.character(d$key))
+    start <- start + NROW(d)
+    if (isTRUE(res$meta$endOfRecords)) break
+  }
+  unique(keys)
+}
+
+#' Keep only the records of datasets of a given type
+#'
+#' The dataset type is not a download predicate in rgbif, so the type is resolved
+#' from the registry (`rgbif::dataset_search`, all dataset keys of that type) and records are matched by
+#' `datasetKey`. The numbers before and after, and the registry size, are returned
+#' for the cache metadata and the report.
+#'
+#' @param records Imported download (needs a `datasetKey` column).
+#' @param type GBIF dataset type.
+#' @param retry Retry helper.
+#' @return A list with `records` and `info`.
+#' @keywords internal
+filter_records_by_dataset_type <- function(records, type, retry) {
+  if (!"datasetKey" %in% names(records)) stop("The download has no datasetKey column; cannot discriminate dataset type.", call. = FALSE)
+  keys <- fetch_dataset_keys(type, retry)
+  if (length(keys) == 0) stop("The GBIF registry returned no datasets of type ", type, "; refusing to continue.", call. = FALSE)
+  n0 <- NROW(records)
+  records <- records[records$datasetKey %in% keys, ]
+  lg_info("Dataset type ", type, ": ", length(keys), " registry datasets; kept ", NROW(records), " of ", n0, " downloaded records")
+  if (NROW(records) == 0) lg_warn("No records from ", type, " datasets inside the study area")
+  list(records = records, info = list(type = type, n_registry_datasets = length(keys), n_downloaded = n0,
+                                      n_kept = NROW(records), n_discarded = n0 - NROW(records),
+                                      registry_fetched_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z")))
 }
 
 #' Get records through a GBIF occurrence download
@@ -83,9 +132,9 @@ query_gbif_download <- function(query, work_dir, wait_minutes, poll_seconds, kee
     key <- yaml::read_yaml(pending)$download_key
     lg_info("Resuming previously requested GBIF download: ", key)
   } else {
-    preds <- build_download_predicates(query$geometry, query$filters)
-    lg_info("Requesting GBIF download (", .DOWNLOAD_FORMAT, ") for area '", query$area_id, "'")
-    req <- do.call(rgbif::occ_download, c(preds, list(format = .DOWNLOAD_FORMAT)))
+    preds <- build_download_predicates(query$geometry, query$filters, query$download$dataset_type)
+    lg_info("Requesting GBIF download (", query$download$format, ") for area '", query$area_id, "'")
+    req <- do.call(rgbif::occ_download, c(preds, list(format = query$download$format)))
     key <- as.character(req)[1]
     yaml::write_yaml(list(download_key = key, area_id = query$area_id,
                           requested_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z")), pending)
@@ -124,6 +173,13 @@ query_gbif_download <- function(query, work_dir, wait_minutes, poll_seconds, kee
   if (!is.na(total) && total != NROW(records)) {
     lg_warn("Imported ", NROW(records), " records but GBIF reports ", total, " for download ", key)
   }
+  type_filter <- NULL
+  dtype <- query$download$dataset_type
+  if (!is.null(dtype)) {
+    ft <- filter_records_by_dataset_type(records, dtype, retry)
+    records <- ft$records
+    type_filter <- ft$info
+  }
   if (!keep_zip) unlink(zipdir, recursive = TRUE)
   unlink(pending)
   lg_info("Records imported from download: ", NROW(records), " (DOI: ", meta$doi %||% "n/a", ")")
@@ -136,8 +192,10 @@ query_gbif_download <- function(query, work_dir, wait_minutes, poll_seconds, kee
       method = "download",
       download_key = key,
       download_doi = as.character(meta$doi %||% NA),
-      download_format = .DOWNLOAD_FORMAT,
+      download_format = query$download$format,
       download_total_records = total,
+      dataset_type = dtype,
+      dataset_type_filter = type_filter,
       rgbif_version = as.character(utils::packageVersion("rgbif"))
     )
   )

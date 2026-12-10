@@ -7,7 +7,7 @@
                              id_column = NULL, fix_invalid = FALSE)),
     gbif = list(
       filters = list(),
-      query = list(method = "search", download_wait_minutes = 720, download_poll_seconds = 30,
+      query = list(method = "search", format = "simple_csv", dataset_type = NULL, download_wait_minutes = 720, download_poll_seconds = 30,
                    keep_download_zip = FALSE, max_records = 100000L, page_size = 300L, max_retries = 3L,
                    retry_wait_seconds = 5, max_filter_combinations = 50L,
                    max_wkt_chars = 8000L),
@@ -89,6 +89,19 @@ validate_config <- function(cfg, root) {
   q <- cfg$gbif$query
   if (!is.character(q$method) || length(q$method) != 1 || !q$method %in% c("search", "download")) {
     abort_config("gbif.query.method must be \"search\" or \"download\"")
+  }
+  if (!is.character(q$format) || length(q$format) != 1 || !q$format %in% c("simple_csv", "dwca")) {
+    abort_config("gbif.query.format must be \"simple_csv\" or \"dwca\"")
+  }
+  dt <- q$dataset_type
+  if (!is.null(dt)) {
+    if (!is.character(dt) || length(dt) != 1 || !dt %in% .GBIF_DATASET_TYPES) {
+      abort_config("gbif.query.dataset_type must be one of: ", paste(.GBIF_DATASET_TYPES, collapse = ", "), " (or null)")
+    }
+    if (q$method != "download") abort_config("gbif.query.dataset_type requires gbif.query.method = \"download\"")
+    if (dt == "SAMPLING_EVENT" && q$format != "dwca") {
+      abort_config("gbif.query.dataset_type = SAMPLING_EVENT requires gbif.query.format = \"dwca\" (the SIMPLE_CSV format has no event columns)")
+    }
   }
   .check_number(q$download_wait_minutes, "gbif.query.download_wait_minutes", 1, 10080)
   .check_number(q$download_poll_seconds, "gbif.query.download_poll_seconds", 1, 3600)
