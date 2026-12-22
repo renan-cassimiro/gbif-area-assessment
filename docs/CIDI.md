@@ -358,3 +358,4 @@ sem acessar o GBIF e sem alterar o cache. Ambos registram configuração, origem
 - Testes: `tests/test_download.R` (25 checks, GBIF simulado). Não validado contra o GBIF real.
 - Correções posteriores: a lista de datasets do tipo vem de `rgbif::dataset_search` (o `datasets()` está obsoleto desde o rgbif 3.7.9); a limitação do relatório informa o formato real do download;
   o Darwin Core não descarta mais colunas (mais termos DwC/GBIF/Dublin Core mapeados; o restante é mesclado em `dynamicProperties`, inclusive quando a coluna já existe) e trata o texto `'null'` da config como não definido.
+- Correção: `rgbif::dataset_search()` devolve a chave do dataset em `datasetKey` (não `key`); `fetch_dataset_keys()` lê `datasetKey` (com `key` como alternativa) e falha com os nomes das colunas se o formato for inesperado.

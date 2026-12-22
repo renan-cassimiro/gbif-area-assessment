@@ -72,7 +72,13 @@ fetch_dataset_keys <- function(type, retry) {
     res <- retry(function() rgbif::dataset_search(type = type, limit = 500, start = start), paste0("dataset registry, offset ", start))
     d <- res$data
     if (is.null(d) || NROW(d) == 0) break
-    keys <- c(keys, as.character(d$key))
+    # rgbif::dataset_search() returns the dataset key in `datasetKey`
+    kc <- intersect(c("datasetKey", "key"), names(d))
+    if (length(kc) == 0) {
+      stop("Unexpected result from rgbif::dataset_search: no datasetKey/key column (columns: ",
+           paste(names(d), collapse = ", "), ").", call. = FALSE)
+    }
+    keys <- c(keys, as.character(d[[kc[1]]]))
     start <- start + NROW(d)
     if (isTRUE(res$meta$endOfRecords)) break
   }
