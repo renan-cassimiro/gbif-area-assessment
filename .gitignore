@@ -24,3 +24,6 @@ data/input/*
 
 # Credenciais
 .Renviron
+
+# Cópias de segurança do jupyter lab
+.ipynb_checkpoints/
