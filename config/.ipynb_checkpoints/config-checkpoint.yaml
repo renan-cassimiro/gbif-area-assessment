@@ -1,0 +1,66 @@
+# gbif-area-assessment — configuração de exemplo
+# Caminhos relativos são resolvidos a partir da raiz do projeto.
+
+project:
+  name: "gbif_area_assessment"
+
+input:
+  area:
+    mode: "gpkg"                    # "gpkg" ou "draw" (mutuamente exclusivos)
+    path: "data/input/hybas_study_area/hybas_study_area_buffered_0_3_degrees.gpkg"   # obrigatório se mode = "gpkg"; deve ser null se mode = "draw"
+    layer: "buffered"                     # obrigatório se o GPKG tiver mais de uma camada
+    id_column: "HYBAS_ID"                 # coluna identificadora; null = detecção automática ou area_01, area_02, ...
+    fix_invalid: false              # true = corrige geometrias inválidas com st_make_valid() (registrado no log)
+
+gbif:
+  # Somente filtros declarados aqui são aplicados (nenhum filtro científico implícito).
+  # Só o polígono por padrão; exemplos (descomente se necessário):
+  filters:
+    hasCoordinate: true
+    kingdomKey: 6
+    # basisOfRecord: [PRESERVED_SPECIMEN]       # dados de curadoria
+    # hasCoordinate: true
+    # year: {min: 2000, max: 2026}
+
+  query:
+    method: "download"              # "download" (occ_download, assíncrono, sem teto) ou "search" (paginado, teto de 100 mil)
+    # --- method: download (exige GBIF_USER, GBIF_PWD, GBIF_EMAIL no ~/.Renviron) ---
+    download_wait_minutes: 720      # tempo máximo de espera pelo GBIF; ao estourar, rodar de novo retoma o mesmo pedido
+    download_poll_seconds: 30
+    keep_download_zip: true        # manter o zip após importar (ocupa disco)
+    # --- method: search ---
+    # max_records: 10000000
+    page_size: 300
+    max_retries: 3
+    retry_wait_seconds: 5
+
+  cache:
+    enabled: true
+    directory: "data/cache/gbif"
+    use_cached: true
+    refresh: false
+
+analysis:                           # parâmetros descritivos (opcionais)
+  density_cell_km: 20                # lado da célula da grade de densidade
+  top_n: 20                         # nº de táxons/grupos mais frequentes por área
+  low_coverage_pct: 20              # abaixo disso a cobertura espacial é sinalizada no relatório
+  max_map_points: 50000             # mapa de pontos usa amostra sistemática acima disso
+  metric_crs: "auto"                # "auto" = Lambert azimutal de áreas iguais centrado nas áreas; ou um código (ex.: "EPSG:5880")
+
+output:
+  write_records_layer: true         # false = não grava a camada gbif_records (útil com milhões de registros)
+  spatial_format: "geoparquet"      # geoparquet (um .parquet por camada, GeoParquet 1.0, exige o pacote arrow) | gpkg
+  run_label: "bacia_amazonica"                   # prefixo do nome da pasta da run (ex.: "purus_b1" -> purus_b1_run_YYYYMMDD_HHMMSS); use o mesmo no filter.yaml
+  darwin_core:                      # Darwin Core Archive (zip) por área: occurrence.txt + meta.xml + eml.xml + provenance.yaml
+    enabled: true
+    creator: "Renan Cassimiro Brito"           # obrigatório se enabled: true (o EML exige um criador)
+    institution: "USP"
+    email: "renancb@usp.br"
+    title: "PULSAmazônia - GBIF sample events - Bacia Amazônica Extendida (inclui Bacia Araguaia-Tocantins)"                  # padrão: "<projeto> - GBIF occurrences - <area>"
+    abstract: "null"
+    license_text: "null"            # padrão: registros mantêm a licença do campo `license`; citar o DOI do download
+    language: "eng"
+  directory: "results/download"              # cada execução cria results/[<run_label>_]run_YYYYMMDD_HHMMSS/
+
+logging:
+  level: "INFO"                     # DEBUG, INFO, WARN, ERROR

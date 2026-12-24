@@ -91,24 +91,64 @@ calculate_area_metrics <- function(records_sf, areas, retrieval) {
 #' @param top_n Number of top groups per area.
 #' @return A list with `summary`, `top_classes`, `top_families`, `top_species`.
 #' @export
+
 calculate_taxonomic_metrics <- function(records_sf, area_ids, top_n = 10L) {
-  df <- sf::st_drop_geometry(records_sf)
-  nd <- function(x) length(unique(x[!is.na(x) & nzchar(x)]))
-  if (nrow(df) > 0) {
-    s <- do.call(rbind, lapply(split(df, df$area_id), function(d) {
-      data.frame(area_id = d$area_id[1], n_species = nd(d$species), n_genera = nd(d$genus),
-                 n_families = nd(d$family), n_records_without_species = sum(is.na(d$species) | !nzchar(d$species)))
-    }))
-  } else s <- data.frame(area_id = character(), n_species = integer(), n_genera = integer(),
-                         n_families = integer(), n_records_without_species = integer())
-  sp <- df[!is.na(df$species) & nzchar(df$species), , drop = FALSE]
+  
+  # Extract only required attributes; do not copy geometry.
+  df <- data.frame(
+    area_id = records_sf$area_id,
+    species = records_sf$species,
+    genus = records_sf$genus,
+    family = records_sf$family,
+    class = records_sf$class,
+    stringsAsFactors = FALSE
+  )
+  
+  dt <- data.table::as.data.table(df)
+  rm(df)
+  
+  # Normalize empty values.
+  for (col in c("species", "genus", "family", "class")) {
+    dt[is.na(get(col)) | get(col) == "", (col) := NA_character_]
+  }
+  
+  # One aggregation over all records.
+  s <- dt[, .(
+    n_species = data.table::uniqueN(species, na.rm = TRUE),
+    n_genera = data.table::uniqueN(genus, na.rm = TRUE),
+    n_families = data.table::uniqueN(family, na.rm = TRUE),
+    n_records_without_species = sum(is.na(species))
+  ), by = area_id]
+  
+  s <- as.data.frame(s)
+  
+  # Lightweight tables for frequency calculations.
+  top_classes <- .top_by_area(
+    as.data.frame(dt[, .(area_id, class)]),
+    "class", area_ids, top_n
+  )
+  
+  top_families <- .top_by_area(
+    as.data.frame(dt[, .(area_id, family)]),
+    "family", area_ids, top_n
+  )
+  
+  top_species <- .top_by_area(
+    as.data.frame(dt[!is.na(species), .(area_id, species)]),
+    "species", area_ids, top_n
+  )
+  
+  rm(dt)
+  gc(verbose = FALSE)
+  
   list(
     summary = .zero_fill(s, area_ids),
-    top_classes = .top_by_area(df, "class", area_ids, top_n),
-    top_families = .top_by_area(df, "family", area_ids, top_n),
-    top_species = .top_by_area(sp, "species", area_ids, top_n)
+    top_classes = top_classes,
+    top_families = top_families,
+    top_species = top_species
   )
 }
+
 
 #' Temporal distribution of records
 #'
@@ -117,31 +157,53 @@ calculate_taxonomic_metrics <- function(records_sf, area_ids, top_n = 10L) {
 #' @return A list with `by_year` (records and species per area and year) and
 #'   `summary` (year range, years with records, records without year).
 #' @export
+
 calculate_temporal_metrics <- function(records_sf, area_ids) {
-  df <- sf::st_drop_geometry(records_sf)
-  by_year <- data.frame(area_id = character(), year = numeric(), n_records = integer(), n_species = integer())
-  if (nrow(df) > 0) {
-    d <- df[is.finite(df$year), , drop = FALSE]
-    if (nrow(d) > 0) {
-      by_year <- do.call(rbind, lapply(split(d, list(d$area_id, d$year), drop = TRUE), function(x) {
-        sp <- x$species[!is.na(x$species) & nzchar(x$species)]
-        data.frame(area_id = x$area_id[1], year = x$year[1], n_records = nrow(x), n_species = length(unique(sp)))
-      }))
-      by_year <- by_year[order(match(by_year$area_id, area_ids), by_year$year), ]
-      rownames(by_year) <- NULL
-    }
-  }
-  summ <- do.call(rbind, lapply(area_ids, function(id) {
-    y <- df$year[df$area_id == id]
-    yy <- y[is.finite(y)]
-    data.frame(area_id = id,
-               year_min = if (length(yy)) min(yy) else NA_real_,
-               year_max = if (length(yy)) max(yy) else NA_real_,
-               n_years_with_records = length(unique(yy)),
-               n_records_without_year = sum(!is.finite(y)))
-  }))
-  list(by_year = by_year, summary = summ)
+  
+  # Extract only the necessary attributes.
+  dt <- data.table::data.table(
+    area_id = records_sf$area_id,
+    year = records_sf$year,
+    species = records_sf$species
+  )
+  
+  # Temporal summary.
+  summ <- dt[, .(
+    year_min = if (any(is.finite(year))) min(year[is.finite(year)]) else NA_real_,
+    year_max = if (any(is.finite(year))) max(year[is.finite(year)]) else NA_real_,
+    n_years_with_records = data.table::uniqueN(year[is.finite(year)]),
+    n_records_without_year = sum(!is.finite(year))
+  ), by = area_id]
+  
+  # Records and distinct species by area/year.
+  by_year <- dt[
+    is.finite(year),
+    .(
+      n_records = .N,
+      n_species = data.table::uniqueN(
+        species[!is.na(species) & nzchar(species)]
+      )
+    ),
+    by = .(area_id, year)
+  ]
+  
+  # Preserve requested area order.
+  by_year[, area_order := match(area_id, area_ids)]
+  data.table::setorder(by_year, area_order, year)
+  by_year[, area_order := NULL]
+  
+  summ <- .zero_fill(as.data.frame(summ), area_ids)
+  
+  by_year <- as.data.frame(by_year)
+  
+  rownames(by_year) <- NULL
+  
+  list(
+    by_year = by_year,
+    summary = summ
+  )
 }
+
 
 #' Density grid and spatial coverage per area
 #'
@@ -156,63 +218,176 @@ calculate_temporal_metrics <- function(records_sf, area_ids) {
 #' @param cell_km Cell side in km.
 #' @return A list with `density` (`sf`, EPSG:4326) and `summary` (data frame).
 #' @export
+
 calculate_density <- function(records_sf, areas, metric_crs, cell_km) {
+  
   cell_m <- cell_km * 1000
   areas_m <- sf::st_transform(areas, metric_crs)
-  recs_m <- if (nrow(records_sf) > 0) sf::st_transform(records_sf, metric_crs) else records_sf
-  dens <- list(); summ <- list()
+  
+  dens <- list()
+  summ <- list()
+  
+  # Transform only geometries, not the complete sf object.
+  if (nrow(records_sf) > 0) {
+    coords <- sf::st_coordinates(
+      sf::st_transform(
+        sf::st_geometry(records_sf),
+        metric_crs
+      )
+    )
+  } else {
+    coords <- matrix(numeric(), ncol = 2)
+  }
+  
   for (i in seq_len(nrow(areas_m))) {
+    
     a <- areas_m[i, "area_id"]
     id <- a$area_id
     bb <- sf::st_bbox(a)
-    n_est <- ceiling((bb["xmax"] - bb["xmin"]) / cell_m) * ceiling((bb["ymax"] - bb["ymin"]) / cell_m)
+    
+    width <- as.numeric(bb["xmax"] - bb["xmin"])
+    height <- as.numeric(bb["ymax"] - bb["ymin"])
+    
+    ncol_grid <- ceiling(width / cell_m)
+    nrow_grid <- ceiling(height / cell_m)
+    
+    n_est <- ncol_grid * nrow_grid
+    
     if (n_est > .MAX_DENSITY_CELLS) {
-      stop("Density grid for area '", id, "' would have ~", format(n_est, scientific = FALSE),
-           " cells; increase analysis.density_cell_km.", call. = FALSE)
+      stop(
+        "Density grid for area '", id,
+        "' would have ~",
+        format(n_est, scientific = FALSE),
+        " cells; increase analysis.density_cell_km.",
+        call. = FALSE
+      )
     }
-    grid <- sf::st_make_grid(sf::st_geometry(a), cellsize = cell_m)
-    grid <- sf::st_sf(cell_id = seq_along(grid), geometry = grid)
-    grid <- grid[lengths(sf::st_intersects(grid, sf::st_geometry(a))) > 0, ]
-    clipped <- suppressWarnings(sf::st_intersection(grid, a))
-    clipped <- suppressWarnings(sf::st_collection_extract(clipped, "POLYGON"))
+    
+    # Create regular grid.
+    grid <- sf::st_make_grid(
+      sf::st_geometry(a),
+      cellsize = cell_m
+    )
+    
+    grid <- sf::st_sf(
+      cell_id = seq_along(grid),
+      geometry = grid
+    )
+    
+    # Keep cells intersecting the study area.
+    grid <- grid[
+      lengths(sf::st_intersects(
+        grid, sf::st_geometry(a)
+      )) > 0,
+    ]
+    
+    clipped <- suppressWarnings(
+      sf::st_intersection(grid, a)
+    )
+    
+    clipped <- suppressWarnings(
+      sf::st_collection_extract(clipped, "POLYGON")
+    )
+    
     clipped <- clipped |>
       dplyr::group_by(.data$cell_id, .data$area_id) |>
       dplyr::summarise(.groups = "drop")
-    clipped$cell_area_km2 <- as.numeric(sf::st_area(clipped)) / 1e6
-
-    n_rec <- integer(max(grid$cell_id)); n_sp <- integer(max(grid$cell_id))
-    pts <- recs_m[recs_m$area_id == id, ]
-    if (nrow(pts) > 0) {
-      hit <- sf::st_intersects(sf::st_geometry(pts), sf::st_geometry(grid))
-      cell <- vapply(hit, function(z) if (length(z)) grid$cell_id[z[1]] else NA_integer_, integer(1))
-      ok <- !is.na(cell)
-      n_rec <- tabulate(cell[ok], nbins = length(n_rec))
-      sp <- pts$species
-      keep <- ok & !is.na(sp) & nzchar(sp)
+    
+    clipped$cell_area_km2 <-
+      as.numeric(sf::st_area(clipped)) / 1e6
+    
+    # Initialize counts using original grid cell IDs.
+    n_rec <- integer(n_est)
+    n_sp <- integer(n_est)
+    
+    # Select records belonging to this area.
+    idx <- which(records_sf$area_id == id)
+    
+    if (length(idx) > 0) {
+      
+      xy <- coords[idx, , drop = FALSE]
+      
+      # Calculate regular grid cell IDs directly.
+      col <- floor((xy[, 1] - bb["xmin"]) / cell_m)
+      row <- floor((xy[, 2] - bb["ymin"]) / cell_m)
+      
+      # Handle points exactly on the maximum boundary.
+      col <- pmax(0, pmin(col, ncol_grid - 1L))
+      row <- pmax(0, pmin(row, nrow_grid - 1L))
+      
+      cell <- as.integer(row * ncol_grid + col + 1L)
+      
+      # Count records.
+      n_rec <- tabulate(cell, nbins = n_est)
+      
+      # Count distinct species per cell.
+      sp <- records_sf$species[idx]
+      
+      keep <- !is.na(sp) & nzchar(sp)
+      
       if (any(keep)) {
-        u <- unique(data.frame(cell = cell[keep], sp = sp[keep]))
-        n_sp <- tabulate(u$cell, nbins = length(n_sp))
+        
+        species_counts <- data.table::data.table(
+          cell = cell[keep],
+          species = sp[keep]
+        )[, .(n_species = data.table::uniqueN(species)),
+          by = cell]
+        
+        n_sp[species_counts$cell] <-
+          species_counts$n_species
       }
+      
+      rm(xy, col, row, cell, sp)
     }
+    
     clipped$n_records <- n_rec[clipped$cell_id]
     clipped$n_species <- n_sp[clipped$cell_id]
-    clipped$records_per_km2 <- clipped$n_records / clipped$cell_area_km2
+    
+    clipped$records_per_km2 <-
+      clipped$n_records / clipped$cell_area_km2
+    
     dens[[id]] <- clipped
-
-    counts <- sort(clipped$n_records, decreasing = TRUE)
+    
+    counts <- sort(
+      clipped$n_records,
+      decreasing = TRUE
+    )
+    
     n_cells <- length(counts)
     top_k <- max(1, ceiling(0.1 * n_cells))
+    
     summ[[id]] <- data.frame(
-      area_id = id, cell_km = cell_km, n_cells = n_cells,
+      area_id = id,
+      cell_km = cell_km,
+      n_cells = n_cells,
       n_cells_with_records = sum(counts > 0),
       coverage_pct = 100 * sum(counts > 0) / n_cells,
-      top10pct_cells_share_pct = if (sum(counts) > 0) 100 * sum(counts[seq_len(top_k)]) / sum(counts) else NA_real_
+      top10pct_cells_share_pct =
+        if (sum(counts) > 0) {
+          100 * sum(counts[seq_len(top_k)]) / sum(counts)
+        } else {
+          NA_real_
+        }
     )
+    
+    rm(grid, clipped, n_rec, n_sp)
+    gc(verbose = FALSE)
   }
-  density <- sf::st_transform(do.call(rbind, dens), 4326)
+  
+  density <- sf::st_transform(
+    do.call(rbind, dens),
+    4326
+  )
+  
   rownames(density) <- NULL
-  list(density = density, summary = do.call(rbind, summ) |> `rownames<-`(NULL))
+  
+  list(
+    density = density,
+    summary = do.call(rbind, summ) |>
+      `rownames<-`(NULL)
+  )
 }
+
 
 #' Descriptive comparison between areas
 #'
@@ -267,40 +442,245 @@ calculate_comparison <- function(area_metrics, tax, temporal, spatial, records_s
 #' @param top_n Number of sampling protocols listed per area.
 #' @return A list with `events` (one row per event), `summary` (one row per area) and `protocols`.
 #' @export
+
 calculate_event_metrics <- function(records_sf, area_ids, top_n = 10L) {
-  df <- if (inherits(records_sf, "sf")) sf::st_drop_geometry(records_sf) else as.data.frame(records_sf)
-  empty_events <- data.frame(area_id = character(), datasetKey = character(), eventID = character(), n_records = integer(), n_species = integer(),
-                             stringsAsFactors = FALSE)
-  zero_summary <- data.frame(area_id = area_ids, n_events = 0L, n_datasets = 0L, n_events_with_protocol = 0L, n_events_with_parent = 0L,
-                             median_records_per_event = NA_real_, stringsAsFactors = FALSE)
-  if (!"eventID" %in% names(df)) {
-    lg_warn("Records have no eventID column; no sampling events could be derived")
-    return(list(events = empty_events, summary = zero_summary, protocols = data.frame(area_id = character(), group = character(), n_records = integer(), pct_records = numeric())))
+  
+  empty_events <- data.frame(
+    area_id = character(),
+    datasetKey = character(),
+    eventID = character(),
+    n_records = integer(),
+    n_species = integer()
+  )
+  
+  zero_summary <- data.frame(
+    area_id = area_ids,
+    n_events = 0L,
+    n_datasets = 0L,
+    n_events_with_protocol = 0L,
+    n_events_with_parent = 0L,
+    median_records_per_event = NA_real_
+  )
+  
+  if (!"eventID" %in% names(records_sf)) {
+    lg_warn("Records have no eventID column")
+    return(list(
+      events = empty_events,
+      summary = zero_summary,
+      protocols = data.frame()
+    ))
   }
-  df$eventID <- as.character(df$eventID)
-  if (!"datasetKey" %in% names(df)) df$datasetKey <- NA_character_
-  if (!"species" %in% names(df)) df$species <- NA_character_
-  df <- df[!is.na(df$eventID) & nzchar(df$eventID), , drop = FALSE]
-  if (nrow(df) == 0) {
-    lg_warn("No records with eventID; no sampling events derived")
-    return(list(events = empty_events, summary = zero_summary, protocols = data.frame(area_id = character(), group = character(), n_records = integer(), pct_records = numeric())))
+  
+  n <- nrow(records_sf)
+  
+  # Build a minimal table using only four columns.
+  dt <- data.table::data.table(
+    area_id = records_sf$area_id,
+    datasetKey = if ("datasetKey" %in% names(records_sf)) {
+      records_sf$datasetKey
+    } else {
+      rep(NA_character_, n)
+    },
+    eventID = as.character(records_sf$eventID),
+    species = if ("species" %in% names(records_sf)) {
+      records_sf$species
+    } else {
+      rep(NA_character_, n)
+    }
+  )
+  
+  # Identify records with event IDs.
+  valid <- !is.na(dt$eventID) & nzchar(dt$eventID)
+  
+  n_valid <- sum(valid)
+  
+  lg_info(
+    "Records with eventID: ",
+    format(n_valid, big.mark = ","),
+    " of ",
+    format(n, big.mark = ",")
+  )
+  
+  if (n_valid == 0L) {
+    return(list(
+      events = empty_events,
+      summary = zero_summary,
+      protocols = data.frame()
+    ))
   }
-  extra <- intersect(.EVENT_COLUMNS, names(df))
-  ev <- df |>
-    dplyr::group_by(.data$area_id, .data$datasetKey, .data$eventID) |>
-    dplyr::summarise(n_records = dplyr::n(), n_species = dplyr::n_distinct(.data$species, na.rm = TRUE),
-                     dplyr::across(dplyr::all_of(extra), dplyr::first), .groups = "drop") |>
-    as.data.frame()
-  has <- function(col) if (col %in% names(ev)) !is.na(ev[[col]]) & nzchar(as.character(ev[[col]])) else rep(FALSE, nrow(ev))
-  summ <- do.call(rbind, lapply(area_ids, function(id) {
-    e <- ev[ev$area_id == id, , drop = FALSE]
-    k <- ev$area_id == id
-    data.frame(area_id = id, n_events = nrow(e), n_datasets = length(unique(e$datasetKey[!is.na(e$datasetKey)])),
-               n_events_with_protocol = sum(has("samplingProtocol") & k), n_events_with_parent = sum(has("parentEventID") & k),
-               median_records_per_event = if (nrow(e)) stats::median(e$n_records) else NA_real_, stringsAsFactors = FALSE)
-  }))
-  protocols <- .top_by_area(if ("samplingProtocol" %in% names(ev)) ev else cbind(ev, samplingProtocol = NA_character_), "samplingProtocol", area_ids, top_n)
-  names(protocols)[names(protocols) == "n_records"] <- "n_events"
-  names(protocols)[names(protocols) == "pct_records"] <- "pct_events"
-  list(events = ev, summary = summ, protocols = protocols)
+  
+  keys <- c("area_id", "datasetKey", "eventID")
+  
+  # --------------------------------------------------
+  # 1. Count records per event and retain first row.
+  # --------------------------------------------------
+  
+  event_counts <- dt[
+    valid,
+    .(
+      n_records = .N,
+      first_row = .I[1L]
+    ),
+    by = keys
+  ]
+  
+  lg_info(
+    "Distinct events: ",
+    format(nrow(event_counts), big.mark = ",")
+  )
+  
+  # --------------------------------------------------
+  # 2. Count distinct species per event separately.
+  # --------------------------------------------------
+  
+  species_pairs <- unique(
+    dt[
+      valid & !is.na(species),
+      c(keys, "species"),
+      with = FALSE
+    ]
+  )
+  
+  species_counts <- species_pairs[
+    ,
+    .(n_species = .N),
+    by = keys
+  ]
+  
+  rm(species_pairs)
+  gc(verbose = FALSE)
+  
+  # --------------------------------------------------
+  # 3. Join the two aggregations.
+  # --------------------------------------------------
+  
+  ev <- merge(
+    event_counts,
+    species_counts,
+    by = keys,
+    all.x = TRUE,
+    sort = FALSE
+  )
+  
+  ev[is.na(n_species), n_species := 0L]
+  
+  rm(event_counts, species_counts, dt)
+  gc(verbose = FALSE)
+  
+  # --------------------------------------------------
+  # 4. Recover event attributes from first occurrence.
+  # --------------------------------------------------
+  
+  first_rows <- ev$first_row
+  
+  extra <- intersect(.EVENT_COLUMNS, names(records_sf))
+  
+  for (col in extra) {
+    ev[[col]] <- records_sf[[col]][first_rows]
+  }
+  
+  ev[, first_row := NULL]
+  
+  # --------------------------------------------------
+  # 5. Summaries by area.
+  # --------------------------------------------------
+  
+  ev[, has_protocol := if ("samplingProtocol" %in% names(ev)) {
+    !is.na(samplingProtocol) &
+      nzchar(as.character(samplingProtocol))
+  } else {
+    FALSE
+  }]
+  
+  ev[, has_parent := if ("parentEventID" %in% names(ev)) {
+    !is.na(parentEventID) &
+      nzchar(as.character(parentEventID))
+  } else {
+    FALSE
+  }]
+  
+  summ <- ev[
+    ,
+    .(
+      n_events = .N,
+      n_datasets = data.table::uniqueN(
+        datasetKey,
+        na.rm = TRUE
+      ),
+      n_events_with_protocol = sum(has_protocol),
+      n_events_with_parent = sum(has_parent),
+      median_records_per_event = stats::median(n_records)
+    ),
+    by = area_id
+  ]
+  
+  # Include areas without events.
+  summ <- .zero_fill(
+    as.data.frame(summ),
+    area_ids
+  )
+  
+  # --------------------------------------------------
+  # 6. Most frequent sampling protocols.
+  # --------------------------------------------------
+  
+  if ("samplingProtocol" %in% names(ev)) {
+    
+    protocols <- ev[
+      ,
+      .(
+        area_id,
+        group = ifelse(
+          is.na(samplingProtocol) |
+            !nzchar(as.character(samplingProtocol)),
+          .UNASSIGNED,
+          as.character(samplingProtocol)
+        )
+      )
+    ][
+      ,
+      .(n_events = .N),
+      by = .(area_id, group)
+    ]
+    
+    protocols[
+      ,
+      pct_events := 100 * n_events / sum(n_events),
+      by = area_id
+    ]
+    
+    data.table::setorderv(
+      protocols,
+      c("area_id", "n_events", "group"),
+      c(1L, -1L, 1L)
+    )
+    
+    protocols <- protocols[
+      ,
+      head(.SD, top_n),
+      by = area_id
+    ]
+    
+    names(protocols)[names(protocols) == "group"] <-
+      "samplingProtocol"
+    
+    protocols <- as.data.frame(protocols)
+    
+  } else {
+    protocols <- data.frame()
+  }
+  
+  ev[, c("has_protocol", "has_parent") := NULL]
+  
+  lg_info(
+    "Sampling event derivation completed: ",
+    format(nrow(ev), big.mark = ","),
+    " events"
+  )
+  
+  list(
+    events = as.data.frame(ev),
+    summary = summ,
+    protocols = protocols
+  )
 }

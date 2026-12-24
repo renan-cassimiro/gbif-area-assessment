@@ -12,6 +12,7 @@ Imports:
     rgbif,
     sf,
     dplyr,
+    data.table,
     tidyr,
     ggplot2,
     yaml,

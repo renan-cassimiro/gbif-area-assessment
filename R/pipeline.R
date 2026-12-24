@@ -115,29 +115,119 @@ run_assessment <- function(config_path, root) {
 
   # processing --------------------------------------------------------------------
   proc <- run_step("process records", {
-    combined <- combine_area_records(stats::setNames(lapply(results, `[[`, "records"), names(results)))
-    v <- validate_records(combined)
-    sfr <- records_to_sf(v$records)
-    asg <- assign_records_to_areas(sfr, areas, verify = identical(cfg$gbif$query$method, "search"))
-    list(records = asg$records, removed = rbind(v$removed, asg$removed))
+    if (length(results) == 1) {
+      
+      id <- names(results)[1]
+      
+      # Reuse the original records instead of combining data frames.
+      raw <- results[[id]]$records
+      
+      # Release the reference held by results.
+      results[[id]]$records <- NULL
+      
+      raw$area_id <- id
+      
+      v <- validate_records(raw)
+      rm(raw)
+      
+      sfr <- records_to_sf(v$records)
+      
+      removed <- v$removed
+      rm(v)
+      
+      gc(verbose = FALSE)
+      
+      asg <- assign_records_to_areas(
+        sfr, areas,
+        verify = identical(cfg$gbif$query$method, "search")
+      )
+      
+      rm(sfr)
+      gc(verbose = FALSE)
+      
+      list(
+        records = asg$records,
+        removed = rbind(removed, asg$removed)
+      )
+      
+    } else {
+      
+      combined <- combine_area_records(
+        stats::setNames(
+          lapply(results, `[[`, "records"),
+          names(results)
+        )
+      )
+      
+      v <- validate_records(combined)
+      rm(combined)
+      
+      removed <- v$removed
+      sfr <- records_to_sf(v$records)
+      rm(v, combined)
+      
+      asg <- assign_records_to_areas(
+        sfr, areas,
+        verify = identical(cfg$gbif$query$method, "search")
+      )
+      
+      list(
+        records = asg$records,
+        removed = rbind(v$removed, asg$removed)
+      )
+    }
   }, timings)
   records_sf <- proc$records
   lg_info("Records after processing: ", nrow(records_sf))
 
-  # metrics -----------------------------------------------------------------------
-  metrics <- run_step("calculate metrics", {
-    ids <- areas$area_id
-    area_m <- calculate_area_metrics(records_sf, areas, retrieval)
-    tax <- calculate_taxonomic_metrics(records_sf, ids, cfg$analysis$top_n)
-    temporal <- calculate_temporal_metrics(records_sf, ids)
-    dens <- calculate_density(records_sf, areas, metric_crs, cfg$analysis$density_cell_km)
-    list(area = area_m, taxonomic = tax, temporal = temporal, spatial = dens$summary, density = dens$density)
-  }, timings)
+  
+  # Derive sampling events first, before creating metric outputs.
   ev <- NULL
-  if (!is.null(cfg$gbif$query$dataset_type) && cfg$gbif$query$dataset_type == "SAMPLING_EVENT") {
-    ev <- run_step("derive sampling events", calculate_event_metrics(records_sf, areas$area_id, cfg$analysis$top_n), timings)
+  
+  if (!is.null(cfg$gbif$query$dataset_type) &&
+      cfg$gbif$query$dataset_type == "SAMPLING_EVENT") {
+    
+    ev <- run_step(
+      "derive sampling events",
+      calculate_event_metrics(
+        records_sf,
+        areas$area_id,
+        cfg$analysis$top_n
+      ),
+      timings
+    )
+    
+    gc(verbose = FALSE)
+    
     lg_info("Sampling events derived: ", nrow(ev$events))
   }
+  
+  # Calculate metrics afterwards.
+  metrics <- run_step("calculate metrics", {
+    ids <- areas$area_id
+    
+    area_m <- calculate_area_metrics(records_sf, areas, retrieval)
+    
+    tax <- calculate_taxonomic_metrics(
+      records_sf, ids, cfg$analysis$top_n
+    )
+    
+    temporal <- calculate_temporal_metrics(records_sf, ids)
+    
+    dens <- calculate_density(
+      records_sf, areas, metric_crs,
+      cfg$analysis$density_cell_km
+    )
+    
+    list(
+      area = area_m,
+      taxonomic = tax,
+      temporal = temporal,
+      spatial = dens$summary,
+      density = dens$density
+    )
+  }, timings)
+  
   comparison <- NULL
   if (nrow(areas) >= 2) {
     comparison <- run_step("compare areas", calculate_comparison(metrics$area, metrics$taxonomic,

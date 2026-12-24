@@ -10,7 +10,7 @@ project:
 
 input:
   # Use UMA das duas formas:
-  from_run: "results/bacia_rio_tefe_run_20261026_165300"   # run de assessment concluída: as entradas de cache vêm dela (retrieval.csv + config_effective.yaml)
+  from_run: "results/download/bacia_amazonica_run_20261104_145421"   # run de assessment concluída: as entradas de cache vêm dela (retrieval.csv + config_effective.yaml)
   # cache_entries:                  # ou seleção explícita (a raiz do cache nunca é varrida)
   #   - "data/cache/gbif/<cache_key>"   # uma entrada por área; area_id vem do meta.yaml e não pode repetir
 
@@ -18,7 +18,7 @@ filters:
   spatial:
     raster:
       enabled: true
-      path: "data/input/LBA_Amazon_wetland_dual-season_veg_flood_3arcsec_reclassified_cog/LBA_Amazon_wetland_dual-season_veg_flood_3arcsec_reclassified_cog.tif"
+      path: "~/grupos/inpa/abiotic_data/amazon_basin/hess2015/processed/wetland_vegetation_dual-season_flood_map_reclassified/LBA_Amazon_wetland_dual-season_veg_flood_3arcsec_reclassified_cog/LBA_Amazon_wetland_dual-season_veg_flood_3arcsec_reclassified_cog.tif"
       accepted_values: [1]
 analysis:
   top_n: 10
@@ -29,7 +29,7 @@ analysis:
 
 output:
   directory: "results/filtering"    # cada execução cria results/filtering/[<run_label>_]run_YYYYMMDD_HHMMSS/
-  run_label: null                   # null = herda o label da run indicada em from_run (se houver)
+  run_label: "bacia_amazonica_plantas_colecao_hess2015"                   # null = herda o label da run indicada em from_run (se houver)
   spatial_format: "geoparquet"      # geoparquet | gpkg
   darwin_core:                      # produto final: registros retidos em Darwin Core Archive, um zip por área
     enabled: true

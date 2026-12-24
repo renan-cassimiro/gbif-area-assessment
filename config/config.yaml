@@ -2,12 +2,12 @@
 # Caminhos relativos são resolvidos a partir da raiz do projeto.
 
 project:
-  name: "gbif_area_assessment"
+  name: "gbif_area_assessment_amazon_basin_venticinque2016"
 
 input:
   area:
     mode: "gpkg"                    # "gpkg" ou "draw" (mutuamente exclusivos)
-    path: "data/input/bacia_rio_tefe.gpkg"   # obrigatório se mode = "gpkg"; deve ser null se mode = "draw"
+    path: "../../grupos/inpa/abiotic_data/amazon_basin/venticinque2016/processed/amazon_basin_venticinque2016_buffered_0_5_degrees/amazon_basin_venticinque2016_buffered_0_5_degrees.gpkg"   # obrigatório se mode = "gpkg"; deve ser null se mode = "draw"
     layer: null                     # obrigatório se o GPKG tiver mais de uma camada
     id_column: null                 # coluna identificadora; null = detecção automática ou area_01, area_02, ...
     fix_invalid: false              # true = corrige geometrias inválidas com st_make_valid() (registrado no log)
@@ -17,15 +17,13 @@ gbif:
   # Só o polígono por padrão; exemplos (descomente se necessário):
   filters:
     # basisOfRecord: [PRESERVED_SPECIMEN]       # dados de curadoria
-    year: {min: 2025, max: 2026}
+    # year: {min: 2000, max: 2026}
     hasCoordinate: true
-    #kingdomKey: 6
-
 
   query:
     method: "download"              # "download" (occ_download, assíncrono, sem teto) ou "search" (paginado, teto de 100 mil)
-    format: "simple_csv"            # simple_csv | dwca (dwca traz os campos de evento: eventID, parentEventID, samplingProtocol, sampleSize*...)
-    dataset_type: "OCCURRENCE"              # null | SAMPLING_EVENT (só download; exige format: dwca). Ver README: "Dados de sampling event"
+    format: "dwca"            # simple_csv | dwca (dwca traz os campos de evento: eventID, parentEventID, samplingProtocol, sampleSize*...)
+    dataset_type: "SAMPLING_EVENT"              # null | SAMPLING_EVENT (só download; exige format: dwca). Ver README: "Dados de sampling event"
     # --- method: download (exige GBIF_USER, GBIF_PWD, GBIF_EMAIL no ~/.Renviron) ---
     download_wait_minutes: 720      # tempo máximo de espera pelo GBIF; ao estourar, rodar de novo retoma o mesmo pedido
     download_poll_seconds: 30
@@ -38,13 +36,13 @@ gbif:
 
   cache:
     enabled: true
-    directory: "data/cache/gbif"
+    directory: "../../grupos/inpa/biotic_data/gbif_occurrences/cache/gbif"
     use_cached: true
     refresh: false
 
 analysis:                           # parâmetros descritivos (opcionais)
-  density_cell_km: 5                # lado da célula da grade de densidade
-  top_n: 10                         # nº de táxons/grupos mais frequentes por área
+  density_cell_km: 100               # lado da célula da grade de densidade
+  top_n: 20                         # nº de táxons/grupos mais frequentes por área
   low_coverage_pct: 20              # abaixo disso a cobertura espacial é sinalizada no relatório
   max_map_points: 50000             # mapa de pontos usa amostra sistemática acima disso
   metric_crs: "auto"                # "auto" = Lambert azimutal de áreas iguais centrado nas áreas; ou um código (ex.: "EPSG:5880")
@@ -52,17 +50,17 @@ analysis:                           # parâmetros descritivos (opcionais)
 output:
   write_records_layer: true         # false = não grava a camada gbif_records (útil com milhões de registros)
   spatial_format: "geoparquet"      # geoparquet (um .parquet por camada, GeoParquet 1.0, exige o pacote arrow) | gpkg
-  run_label: "bacia_rio_tefe"                   # prefixo do nome da pasta da run (ex.: "purus_b1" -> purus_b1_run_YYYYMMDD_HHMMSS); use o mesmo no filter.yaml
+  run_label: "amazon_basin_venticinque2016"                   # prefixo do nome da pasta da run (ex.: "purus_b1" -> purus_b1_run_YYYYMMDD_HHMMSS); use o mesmo no filter.yaml
   darwin_core:                      # Darwin Core Archive (zip) por área: occurrence.txt + meta.xml + eml.xml + provenance.yaml
     enabled: true
     creator: "Renan Cassimiro Brito"           # obrigatório se enabled: true (o EML exige um criador)
     institution: "USP"
     email: "renancb@usp.br"
-    title: "PULSAmazônia - GBIF occurrences - Bacia Rio Tefé"                  # padrão: "<projeto> - GBIF occurrences - <area>"
+    title: "PULSAmazônia - GBIF Sampling Events - Bacia do Amazonas e Tocantins-Araguaia"                  # padrão: "<projeto> - GBIF occurrences - <area>"
     abstract: "null"
     license_text: "null"            # padrão: registros mantêm a licença do campo `license`; citar o DOI do download
     language: "eng"
-  directory: "results"              # cada execução cria results/[<run_label>_]run_YYYYMMDD_HHMMSS/
+  directory: "../../grupos/inpa/biotic_data/gbif_occurrences"              # cada execução cria results/[<run_label>_]run_YYYYMMDD_HHMMSS/
 
 logging:
   level: "INFO"                     # DEBUG, INFO, WARN, ERROR
