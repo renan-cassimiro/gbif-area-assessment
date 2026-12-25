@@ -609,7 +609,7 @@ calculate_event_metrics <- function(records_sf, area_ids, top_n = 10L) {
       ),
       n_events_with_protocol = sum(has_protocol),
       n_events_with_parent = sum(has_parent),
-      median_records_per_event = stats::median(n_records)
+      median_records_per_event = as.numeric(stats::median(n_records))
     ),
     by = area_id
   ]

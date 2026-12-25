@@ -376,6 +376,7 @@ load_filter_inputs <- function(entries) {
       method = as.character(meta$method %||% "search"), queried_at = as.character(meta$queried_at %||% NA),
       n_records_meta = as.numeric(meta$n_records %||% NA), n_records_loaded = NROW(records),
       query_filters = fstr, download_doi = as.character(meta$download_doi %||% NA),
+      dataset_type = as.character(meta$dataset_type %||% NA), download_format = as.character(meta$download_format %||% NA),
       records_md5 = unname(tools::md5sum(fr)), meta_md5 = unname(tools::md5sum(fm)),
       stringsAsFactors = FALSE)
     lg_info("Loaded cache entry for area '", area, "': ", NROW(records), " raw records (key ", key, ")")
@@ -516,6 +517,42 @@ plot_year_comparison <- function(profiles) {
     ggplot2::theme(legend.position = "bottom")
 }
 
+# Sampling events --------------------------------------------------------------------
+
+#' Effect of the filters at the sampling-event level
+#'
+#' Filters act on records, so an event (distinct `datasetKey` + `eventID`) can be
+#' lost (all its records removed) or partially filtered (some records removed).
+#' Events are matched between the pre-filter and post-filter tables by area,
+#' dataset and event id.
+#'
+#' @param pre,post Event tables from [calculate_event_metrics()] (pre-filter and post-filter records).
+#' @param area_ids Area identifiers (areas without events get zeros).
+#' @return A list with `summary` (one row per area: events before/after/lost/partially
+#'   filtered, % retained, records in events before/after) and `after` (the post-filter
+#'   event table with `n_records_before` and `partially_filtered`).
+#' @export
+compare_events <- function(pre, post, area_ids) {
+  sep <- "\001"
+  kk <- function(e) paste(e$area_id, e$datasetKey, e$eventID, sep = sep)
+  k_pre <- kk(pre); k_post <- kk(post)
+  m <- match(k_post, k_pre)
+  after <- post
+  after$n_records_before <- pre$n_records[m]
+  after$partially_filtered <- !is.na(m) & !is.na(after$n_records_before) & post$n_records < after$n_records_before
+  summ <- do.call(rbind, lapply(area_ids, function(id) {
+    ip <- pre$area_id == id; io <- post$area_id == id
+    n_b <- sum(ip); n_a <- sum(io)
+    data.frame(area_id = id, n_events_before = n_b, n_events_after = n_a,
+               n_events_lost = sum(!(k_pre[ip] %in% k_post[io])),
+               n_events_partially_filtered = sum(after$partially_filtered[io]),
+               pct_events_retained = if (n_b > 0) 100 * n_a / n_b else NA_real_,
+               n_event_records_before = sum(pre$n_records[ip]), n_event_records_after = sum(post$n_records[io]),
+               stringsAsFactors = FALSE)
+  }))
+  list(summary = summ, after = after)
+}
+
 # Filtering stages ------------------------------------------------------------------
 
 #' Run the enabled filters sequentially with stage accounting
@@ -578,6 +615,11 @@ build_filtering_limitations <- function(ctx) {
   if (length(low)) out <- c(out, paste0("Low spatial coverage after filtering (< ", ctx$config$analysis$low_coverage_pct, "% of cells with records) in: ", paste(low, collapse = ", "), "."))
   none <- after$area_id[after$n_records == 0]
   if (length(none)) out <- c(out, paste0("No records remain after filtering in: ", paste(none, collapse = ", "), "."))
+  if (!is.null(ctx$events)) {
+    out <- c(out,
+      "Sampling events are reconstructed from the cached occurrences (distinct datasetKey and eventID); events without occurrences are not in the cache.",
+      "Filters remove records, not events: an event is lost when all its records are removed and partially filtered when only some are.")
+  }
   nogeom <- ctx$areas$area_id[!ctx$areas$geometry_available]
   if (length(nogeom)) out <- c(out, paste0("Area geometry unavailable or invalid in cache metadata (spatial metrics and maps skipped): ", paste(nogeom, collapse = ", "), "."))
   c(out,
@@ -691,12 +733,24 @@ run_filtering <- function(config_path, root) {
   valid <- records_to_sf(v$records)
   lg_info("Records after technical validation: ", nrow(valid))
   prof_before <- run_step("pre-filter profile", calculate_profile(valid, area_ids, top_n, areas, metric_crs, cell_km), timings)
+  events_mode <- any(loaded$inputs$dataset_type %in% "SAMPLING_EVENT")
+  ev_pre <- NULL
+  if (events_mode) {
+    lg_info("Sampling-event cache entries detected; event-level profiles will be produced")
+    ev_pre <- run_step("pre-filter sampling events", calculate_event_metrics(valid, area_ids, top_n), timings)
+  }
 
   fr <- run_step("apply filters", apply_filters(valid, cfg$filters_enabled, area_ids), timings)
   lg_info("Records after all filters: ", nrow(fr$records))
   if (nrow(fr$records) == 0) lg_warn("No records remain after filtering; empty tables and report will be produced")
   prof_after <- run_step("post-filter profile", calculate_profile(fr$records, area_ids, top_n, areas, metric_crs, cell_km), timings)
   profiles <- list(raw = prof_raw, pre_filter = prof_before, post_filter = prof_after)
+  ev_post <- NULL; ev_cmp <- NULL
+  if (events_mode) {
+    ev_post <- run_step("post-filter sampling events", calculate_event_metrics(fr$records, area_ids, top_n), timings)
+    ev_cmp <- compare_events(ev_pre$events, ev_post$events, area_ids)
+    lg_info("Sampling events: ", sum(ev_cmp$summary$n_events_before), " before, ", sum(ev_cmp$summary$n_events_after), " after filtering")
+  }
 
   # accounting tables ----------------------------------------------------------------------
   n_raw <- .counts_by_area(raw$area_id, area_ids); n_valid <- .counts_by_area(valid$area_id, area_ids)
@@ -716,11 +770,20 @@ run_filtering <- function(config_path, root) {
     profile_raw = prof_raw$summary, profile_before_filter = prof_before$summary, profile_after_filter = prof_after$summary,
     profile_by_year = by_year, profile_comparison = profile_comparison_table(profiles),
     filter_summary = stages, removed_records = removed)
+  if (events_mode) {
+    tables <- c(tables, list(events_comparison = ev_cmp$summary, events_summary_before = ev_pre$summary, events_summary_after = ev_post$summary,
+                             events_before_filter = ev_pre$events, events_after_filter = ev_cmp$after),
+                if (NROW(ev_post$protocols) > 0) list(events_protocols_after = ev_post$protocols))
+  }
   run_step("write tables", write_output_tables(tables, file.path(run_dir, "tables")), timings)
 
   run_step("write spatial output", {
     layers <- list(gbif_filtered_records = fr$records)
     if (!is.null(areas)) layers$areas <- areas
+    if (events_mode && NROW(ev_cmp$after) > 0 && all(c("decimalLongitude", "decimalLatitude") %in% names(ev_cmp$after))) {
+      ok <- is.finite(ev_cmp$after$decimalLongitude) & is.finite(ev_cmp$after$decimalLatitude)
+      if (any(ok)) layers$gbif_filtered_events <- sf::st_as_sf(ev_cmp$after[ok, ], coords = c("decimalLongitude", "decimalLatitude"), crs = 4326, remove = FALSE)
+    }
     write_spatial_layers(layers, file.path(run_dir, "spatial"), "gbif_filtered_records", cfg$output$spatial_format)
   }, timings)
   if (isTRUE(cfg$output$darwin_core$enabled)) {
@@ -783,6 +846,8 @@ run_filtering <- function(config_path, root) {
                        area_km2 = if (is.null(areas)) NA_real_ else areas$area_km2[match(area_ids, areas$area_id)], stringsAsFactors = FALSE),
     stages = stages, removed = removed, profiles = lapply(profiles, function(p) p[c("summary", "by_year")]),
     comparison = tables$profile_comparison, figures = figs, warnings = collector$store$msgs,
+    events = if (events_mode) list(comparison = ev_cmp$summary, summary_before = ev_pre$summary, summary_after = ev_post$summary,
+                                   protocols_after = ev_post$protocols) else NULL,
     timings = as.list(timings))
   ctx$limitations <- build_filtering_limitations(ctx)
   ctx_file <- file.path(run_dir, "tables", "run_context.rds")

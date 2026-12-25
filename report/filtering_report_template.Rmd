@@ -130,6 +130,15 @@ fig(ctx$figures$profile_comparison)
 fig(ctx$figures$year_comparison)
 ```
 
+```{r events, results="asis", eval=!is.null(ctx$events)}
+cat("\n\n# Sampling events\n\n")
+cat("Events are reconstructed from the cached occurrences (distinct dataset and eventID). Filters remove records, so an event is *lost* when all its records are removed and *partially filtered* when only some are.\n\n")
+cat("**Events before and after filtering**\n\n"); tbl(ctx$events$comparison)
+cat("\n\n**Event summary before filtering**\n\n"); tbl(ctx$events$summary_before)
+cat("\n\n**Event summary after filtering**\n\n"); tbl(ctx$events$summary_after)
+cat("\n\n**Most frequent sampling protocols after filtering (events)**\n\n"); tbl(ctx$events$protocols_after)
+```
+
 # Maps
 
 ```{r maps, results="asis"}

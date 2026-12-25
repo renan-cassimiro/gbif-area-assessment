@@ -114,6 +114,14 @@ gbif:
 - **Testes:** `Rscript tests/test_download.R` (31 checks com as chamadas ao GBIF simuladas, inclusive o empacotamento Darwin Core). **Não testado contra o GBIF real**: aceitação do `eventId` não nulo no
   download DWCA, o formato real do `occurrence.txt` do DWCA importado e o tamanho da lista do registro.
 
+## Filtragem de sampling events
+
+Se alguma entrada de cache veio de um download com `dataset_type: SAMPLING_EVENT` (o `meta.yaml` registra), `scripts/filter.R` passa a produzir também o efeito dos filtros **por evento**:
+`events_before_filter`, `events_after_filter` (com `n_records_before` e `partially_filtered`), `events_comparison` (eventos antes/depois, **perdidos** = todos os registros removidos,
+**parcialmente filtrados** = só alguns removidos), `events_summary_before/after` e `events_protocols_after` em `tables/`, a camada `gbif_filtered_events` (um ponto por evento retido) e a seção
+"Sampling events" do relatório. Os eventos são reconstruídos dos registros em cache (`datasetKey` + `eventID`); o filtro continua atuando sobre registros. Entradas de ocorrência não geram nada disso.
+Sem configuração nova. Teste: `Rscript tests/test_filtering_events.R`.
+
 ## Outputs: GeoParquet, Darwin Core and run association
 
 - **GeoParquet** (`output.spatial_format: geoparquet`, default): one `.parquet` per layer in `spatial/` (`areas`, `gbif_records`,
