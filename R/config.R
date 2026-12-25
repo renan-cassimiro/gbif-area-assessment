@@ -7,15 +7,17 @@
                              id_column = NULL, fix_invalid = FALSE)),
     gbif = list(
       filters = list(),
-      query = list(max_records = 100000L, page_size = 300L, max_retries = 3L,
+      query = list(method = "search", format = "simple_csv", dataset_type = NULL, download_wait_minutes = 720, download_poll_seconds = 30,
+                   keep_download_zip = FALSE, max_records = 100000L, page_size = 300L, max_retries = 3L,
                    retry_wait_seconds = 5, max_filter_combinations = 50L,
                    max_wkt_chars = 8000L),
       cache = list(enabled = TRUE, directory = "data/cache/gbif",
                    use_cached = TRUE, refresh = FALSE)
     ),
     analysis = list(density_cell_km = 5, top_n = 10L, low_coverage_pct = 20,
-                    metric_crs = "auto"),
-    output = list(directory = "results"),
+                    metric_crs = "auto", max_map_points = 50000L),
+    output = list(directory = "results", write_records_layer = TRUE, spatial_format = "geoparquet",
+                  run_label = NULL, darwin_core = list(enabled = FALSE)),
     logging = list(level = "INFO")
   )
 }
@@ -85,6 +87,25 @@ validate_config <- function(cfg, root) {
 
   # gbif query / cache
   q <- cfg$gbif$query
+  if (!is.character(q$method) || length(q$method) != 1 || !q$method %in% c("search", "download")) {
+    abort_config("gbif.query.method must be \"search\" or \"download\"")
+  }
+  if (!is.character(q$format) || length(q$format) != 1 || !q$format %in% c("simple_csv", "dwca")) {
+    abort_config("gbif.query.format must be \"simple_csv\" or \"dwca\"")
+  }
+  dt <- q$dataset_type
+  if (!is.null(dt)) {
+    if (!is.character(dt) || length(dt) != 1 || !dt %in% .GBIF_DATASET_TYPES) {
+      abort_config("gbif.query.dataset_type must be one of: ", paste(.GBIF_DATASET_TYPES, collapse = ", "), " (or null)")
+    }
+    if (q$method != "download") abort_config("gbif.query.dataset_type requires gbif.query.method = \"download\"")
+    if (dt == "SAMPLING_EVENT" && q$format != "dwca") {
+      abort_config("gbif.query.dataset_type = SAMPLING_EVENT requires gbif.query.format = \"dwca\" (the SIMPLE_CSV format has no event columns)")
+    }
+  }
+  .check_number(q$download_wait_minutes, "gbif.query.download_wait_minutes", 1, 10080)
+  .check_number(q$download_poll_seconds, "gbif.query.download_poll_seconds", 1, 3600)
+  .check_flag(q$keep_download_zip, "gbif.query.keep_download_zip")
   .check_number(q$max_records, "gbif.query.max_records", 1, 100000, TRUE)
   .check_number(q$page_size, "gbif.query.page_size", 1, 300, TRUE)
   .check_number(q$max_retries, "gbif.query.max_retries", 0, 20, TRUE)
@@ -105,16 +126,20 @@ validate_config <- function(cfg, root) {
   .check_number(an$density_cell_km, "analysis.density_cell_km", 0.001, 10000)
   .check_number(an$top_n, "analysis.top_n", 1, 1000, TRUE)
   .check_number(an$low_coverage_pct, "analysis.low_coverage_pct", 0, 100)
+  .check_number(an$max_map_points, "analysis.max_map_points", 100, 5e6, TRUE)
   if (!is.character(an$metric_crs) || length(an$metric_crs) != 1) abort_config("analysis.metric_crs must be a string")
 
   # output / logging
   if (!is.character(cfg$output$directory) || !nzchar(cfg$output$directory)) {
     abort_config("output.directory must be a non-empty string")
   }
+  .check_flag(cfg$output$write_records_layer, "output.write_records_layer")
+  validate_output_options(cfg$output)
   cfg$logging$level <- normalise_log_level(cfg$logging$level)
 
   # filters (validated against rgbif)
   cfg$gbif$filters_normalized <- normalize_gbif_filters(cfg$gbif$filters)
+  if (q$method == "download") check_download_filters(cfg$gbif$filters_normalized)
 
   cfg$paths <- list(
     root = root,
@@ -123,4 +148,42 @@ validate_config <- function(cfg, root) {
     output = resolve_path(cfg$output$directory, root)
   )
   cfg
+}
+
+.DWC_CONFIG_KEYS <- c("enabled", "title", "creator", "institution", "email", "abstract", "license_text", "language")
+
+#' Validate the output options shared by the assessment and filtering configs
+#'
+#' Checks `run_label` (used as run-directory prefix), `spatial_format`
+#' (`geoparquet` needs the `arrow` package) and the optional `darwin_core`
+#' block (a `creator` is mandatory when enabled, as EML requires one).
+#'
+#' @param out The `output` section of a configuration.
+#' @return `TRUE`, invisibly; errors with a configuration message otherwise.
+#' @keywords internal
+validate_output_options <- function(out) {
+  lab <- out$run_label
+  if (!is.null(lab) && (!is.character(lab) || length(lab) != 1 || !grepl("^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$", lab))) {
+    abort_config("output.run_label must be 1-40 characters: letters, digits, '_' or '-', starting with a letter or digit")
+  }
+  fmt <- out$spatial_format
+  if (!is.character(fmt) || length(fmt) != 1 || !fmt %in% .SPATIAL_FORMATS) {
+    abort_config("output.spatial_format must be one of: ", paste(.SPATIAL_FORMATS, collapse = ", "))
+  }
+  if (fmt == "geoparquet" && !requireNamespace("arrow", quietly = TRUE)) {
+    abort_config("output.spatial_format = \"geoparquet\" needs the 'arrow' package (install it) or use \"gpkg\"")
+  }
+  dwc <- out$darwin_core
+  if (!is.list(dwc)) abort_config("output.darwin_core must be a mapping")
+  bad <- setdiff(names(dwc), .DWC_CONFIG_KEYS)
+  if (length(bad)) abort_config("unknown output.darwin_core option(s): ", paste(bad, collapse = ", "))
+  .check_flag(dwc$enabled, "output.darwin_core.enabled")
+  for (k in setdiff(names(dwc), "enabled")) {
+    v <- dwc[[k]]
+    if (!is.null(v) && (!is.character(v) || length(v) != 1 || !nzchar(v))) abort_config("output.darwin_core.", k, " must be a non-empty string")
+  }
+  if (isTRUE(dwc$enabled) && is.null(dwc$creator)) {
+    abort_config("output.darwin_core.creator is required when Darwin Core output is enabled (EML needs a dataset creator)")
+  }
+  invisible(TRUE)
 }

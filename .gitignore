@@ -21,3 +21,9 @@ data/input/*
 
 # OS
 .DS_Store
+
+# Credenciais
+.Renviron
+
+# Cópias de segurança do jupyter lab
+.ipynb_checkpoints/

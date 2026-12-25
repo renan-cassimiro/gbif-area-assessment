@@ -1,0 +1,38 @@
+
+name: gbif-area-assessment
+
+channels:
+  - conda-forge
+  - nodefaults
+
+dependencies:
+  # R e Jupyter
+  - r-base=4.4
+  - r-irkernel
+
+  # Dependências geoespaciais
+  - gdal
+  - geos
+  - proj
+  - r-sf
+  - r-terra
+  - r-stars
+  - r-raster
+  - r-sp
+
+  # Manipulação de dados
+  - r-arrow
+  - r-dplyr
+  - r-data.table
+  - r-tidyr
+  - r-readr
+  - r-jsonlite
+  - r-yaml
+
+  # Análise e visualização
+  - r-ggplot2
+  - r-vegan
+
+  # Outros
+  - r-rgbif
+  - r-devtools

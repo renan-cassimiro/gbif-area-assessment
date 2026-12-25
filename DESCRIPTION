@@ -12,15 +12,20 @@ Imports:
     rgbif,
     sf,
     dplyr,
+    data.table,
     tidyr,
     ggplot2,
     yaml,
     logger,
     rmarkdown,
     knitr,
-    rlang
+    rlang,
+    terra,
+    arrow,
+    zip
 Suggests:
     mapedit,
     leaflet,
     shiny,
+    rstudioapi,
     roxygen2

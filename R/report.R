@@ -26,6 +26,19 @@ build_limitations <- function(ctx) {
                          "% of ", ctx$config$analysis$density_cell_km, " km cells with records) in: ",
                          paste(low, collapse = ", "), "."))
   }
+  r <- ctx$retrieval
+  if (any(r$method == "download")) {
+    fmt <- paste(stats::na.omit(unique(r$download_format[r$method == "download"])), collapse = ", ")
+    out <- c(out, paste0("Records obtained through GBIF occurrence downloads (", if (nzchar(fmt)) fmt else "format not recorded", "); cite the DOI(s): ",
+                         paste(stats::na.omit(unique(r$download_doi)), collapse = ", "), "."))
+  }
+  if (!is.null(ctx$dataset_type)) {
+    tf <- Filter(Negate(is.null), ctx$dataset_type_filter)
+    out <- c(out, paste0("Only records from ", ctx$dataset_type, " datasets were kept: the dataset type is resolved from the GBIF registry at query time ",
+                         "(rgbif has no dataset-type download predicate) and applied to the downloaded records; ",
+                         if (length(tf)) paste0("discarded as other dataset types: ", paste0(names(tf), " ", vapply(tf, function(x) as.character(x$n_discarded %||% NA), ""), collapse = "; "), ". ") else "",
+                         "Events are reconstructed from occurrences, so events without occurrences inside the area are absent."))
+  }
   c(out,
     "Record counts reflect data availability in GBIF, not sampling effort or true biodiversity; no bias correction, rarefaction or inference was performed.",
     "Species, genus and family counts use the GBIF backbone fields; records identified only at higher ranks do not contribute to them.",
