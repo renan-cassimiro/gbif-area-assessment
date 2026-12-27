@@ -2,8 +2,8 @@
 
 #' Run the full GBIF area assessment
 #'
-#' Entry point used by `scripts/run.R`. Errors are logged and turned into a
-#' non-zero status; a `run_status.yaml` file records whether the run completed.
+#' Entry point used by `scripts/run_assessment.R`. Errors are logged and turned
+#' into a non-zero status; `run_metadata.yaml` records whether the run completed.
 #'
 #' @param config_path Absolute path to the YAML configuration.
 #' @param root Project root directory.
@@ -25,9 +25,7 @@ run_assessment <- function(config_path, root) {
     lg_error(conditionMessage(e))
     lg_error("Analysis aborted; no final report was produced.")
     if (!is.null(state$run_dir)) {
-      try(yaml::write_yaml(list(status = "failed", error = conditionMessage(e), lineage = state$lineage,
-                                finished_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z")),
-                           file.path(state$run_dir, "run_status.yaml")), silent = TRUE)
+      try(write_run_metadata(state, "failed", collector$store$msgs, error = conditionMessage(e)), silent = TRUE)
     }
     FALSE
   })
@@ -37,6 +35,8 @@ run_assessment <- function(config_path, root) {
 .run_pipeline <- function(config_path, root, collector, state) {
   started <- Sys.time()
   timings <- new.env(parent = emptyenv())
+  state$timings <- timings
+  state$started <- started
   lg_info("Starting GBIF area assessment")
 
   # configuration ---------------------------------------------------------------
@@ -52,17 +52,17 @@ run_assessment <- function(config_path, root) {
   lineage <- list(run_type = "assessment", run_id = .yq(run_id), run_label = .yq(label), parent_run = NULL, cache_keys = NULL)
   state$lineage <- lineage
   for (d in c("figures", "spatial", "tables", "logs", "report")) ensure_dir(file.path(run_dir, d))
+  state$meta <- new_run_metadata(config_path, root, started)
   state$run_dir <- run_dir
   add_log_file(file.path(run_dir, "logs", paste0(prefix, "run_", run_id, ".log")))
-  file.copy(config_path, file.path(run_dir, "config_original.yaml"))
-  cfg_eff <- cfg; cfg_eff$gbif$filters_normalized <- NULL
-  yaml::write_yaml(cfg_eff[names(cfg_eff) != "paths"], file.path(run_dir, "config_effective.yaml"))
+  save_effective_config(config_path, run_dir)
+  cfg_eff <- cfg[setdiff(names(cfg), "paths")]; cfg_eff$gbif$filters_normalized <- NULL
+  state$meta$config <- cfg_eff
   lg_info("Run directory: ", run_dir)
   lg_info("Configuration file: ", config_path)
 
-  tool_version <- get_tool_version(root)
-  env <- environment_info(root)
-  if (!env$renv_active) lg_warn("renv is not active for this project; the run may not be reproducible")
+  tool_version <- state$meta$pipeline$version
+  env <- state$meta$environment
   lg_info("Project: ", cfg$project$name, " | tool ", tool_version, " | ", env$r_version)
 
   # areas -----------------------------------------------------------------------
@@ -86,7 +86,7 @@ run_assessment <- function(config_path, root) {
 
   # GBIF ------------------------------------------------------------------------
   filters <- cfg$gbif$filters_normalized
-  lg_info("GBIF query method: ", cfg$gbif$query$method)
+  lg_info("GBIF acquisition: occurrence download (occ_download)")
   if (length(filters)) {
     for (nm in names(filters)) lg_info("GBIF filter ", nm, " = ", paste(filters[[nm]], collapse = ", "))
   } else lg_info("No GBIF filters configured (spatial restriction only)")
@@ -104,78 +104,45 @@ run_assessment <- function(config_path, root) {
     data.frame(area_id = id, source = r$source, cache_key = r$cache_key,
                queried_at = as.character(r$meta$queried_at),
                n_total_without_filters = as.numeric(r$meta$n_total_without_filters %||% NA),
-               n_retrieved = NROW(r$records), method = r$meta$method %||% "search",
+               n_retrieved = NROW(r$records), method = r$meta$method %||% "download",
                download_doi = as.character(r$meta$download_doi %||% NA),
                download_format = as.character(r$meta$download_format %||% NA), stringsAsFactors = FALSE)
   }))
   lineage$cache_keys <- as.list(stats::setNames(retrieval$cache_key, retrieval$area_id))
   state$lineage <- lineage
+  state$meta$sources <- list(
+    input_data = list(area_mode = a$mode, area_file = cfg$paths$area),
+    cache_directory = cfg$paths$cache,
+    gbif_filters = as.list(filters),
+    areas = lapply(seq_len(nrow(areas)), function(i) list(
+      area_id = areas$area_id[i], area_km2 = areas$area_km2[i],
+      geometry_wkt = results[[areas$area_id[i]]]$meta$geometry_wkt)),
+    retrieval = retrieval
+  )
   lg_info("Records retrieved in total: ", sum(retrieval$n_retrieved))
   if (sum(retrieval$n_retrieved) == 0) lg_warn("No GBIF records were found for any study area; empty results will be produced")
 
   # processing --------------------------------------------------------------------
+  # Records are already restricted to each polygon by the GBIF download predicate,
+  # so no point-in-polygon check is repeated here.
   proc <- run_step("process records", {
     if (length(results) == 1) {
-      
-      id <- names(results)[1]
-      
       # Reuse the original records instead of combining data frames.
+      id <- names(results)[1]
       raw <- results[[id]]$records
-      
       # Release the reference held by results.
       results[[id]]$records <- NULL
-      
       raw$area_id <- id
-      
-      v <- validate_records(raw)
-      rm(raw)
-      
-      sfr <- records_to_sf(v$records)
-      
-      removed <- v$removed
-      rm(v)
-      
-      gc(verbose = FALSE)
-      
-      asg <- assign_records_to_areas(
-        sfr, areas,
-        verify = identical(cfg$gbif$query$method, "search")
-      )
-      
-      rm(sfr)
-      gc(verbose = FALSE)
-      
-      list(
-        records = asg$records,
-        removed = rbind(removed, asg$removed)
-      )
-      
     } else {
-      
-      combined <- combine_area_records(
-        stats::setNames(
-          lapply(results, `[[`, "records"),
-          names(results)
-        )
-      )
-      
-      v <- validate_records(combined)
-      rm(combined)
-      
-      removed <- v$removed
-      sfr <- records_to_sf(v$records)
-      rm(v, combined)
-      
-      asg <- assign_records_to_areas(
-        sfr, areas,
-        verify = identical(cfg$gbif$query$method, "search")
-      )
-      
-      list(
-        records = asg$records,
-        removed = rbind(v$removed, asg$removed)
-      )
+      raw <- combine_area_records(lapply(results, `[[`, "records"))
     }
+    v <- validate_records(raw)
+    rm(raw)
+    removed <- v$removed
+    sfr <- records_to_sf(v$records)
+    rm(v)
+    gc(verbose = FALSE)
+    list(records = sfr, removed = removed)
   }, timings)
   records_sf <- proc$records
   lg_info("Records after processing: ", nrow(records_sf))
@@ -253,17 +220,16 @@ run_assessment <- function(config_path, root) {
         if (nrow(recs) == 0) { lg_warn("No records for area '", id, "'; Darwin Core archive skipped"); next }
         doi <- r$meta$download_doi
         doi <- if (is.null(doi) || is.na(doi)) NULL else as.character(doi)
-        fl <- if (nrow(filters_table <- data.frame(filter = names(filters), value = vapply(filters, function(v) paste(v, collapse = ", "), ""))))
-          paste(filters_table$filter, "=", filters_table$value, collapse = "; ") else "none (spatial restriction only)"
+        fl <- if (length(filters)) paste(names(filters), "=", vapply(filters, function(v) paste(v, collapse = ", "), ""), collapse = "; ") else "none (spatial restriction only)"
         write_dwca(recs, file.path(run_dir, "darwincore"), id, cfg$output$darwin_core, list(
           project = cfg$project$name, run_id = run_id,
           summary = paste0("Occurrence records from GBIF inside study area ", id, " (", nrow(recs), " records after technical validation)."),
-          methods = c(paste0("Records were retrieved from GBIF (method: ", cfg$gbif$query$method, ", source: ", r$source, ", queried at ", r$meta$queried_at, ") with the filters: ", fl, "."),
+          methods = c(paste0("Records were retrieved from GBIF (method: download, source: ", r$source, ", queried at ", r$meta$queried_at, ") with the filters: ", fl, "."),
                       paste0("Cache key: ", r$cache_key, ". Run ", run_id, " of gbif-area-assessment ", tool_version, "."),
                       "Technical validation removed records with missing or invalid coordinates and duplicated gbifID; no scientific filtering was applied."),
           doi = doi, citation = if (!is.null(doi)) paste0("GBIF.org (", format(Sys.Date(), "%d %B %Y"), ") GBIF Occurrence Download https://doi.org/", doi) else NULL,
           bbox = as.numeric(sf::st_bbox(areas[i, ]))[c(1, 3, 2, 4)],
-          details = list(run_id = .yq(run_id), run_label = .yq(label), cache_key = r$cache_key, method = cfg$gbif$query$method,
+          details = list(run_id = .yq(run_id), run_label = .yq(label), cache_key = r$cache_key, method = "download",
                          queried_at = r$meta$queried_at, download_doi = doi, filters = as.list(filters),
                          geometry_wkt = r$meta$geometry_wkt, tool_version = tool_version)),
           prefix = prefix)
@@ -302,7 +268,7 @@ run_assessment <- function(config_path, root) {
   ctx <- list(
     project = cfg$project$name, run_id = run_id, run_dir = run_dir, lineage = lineage, config_path = config_path,
     generated_at = format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z"),
-    tool_version = tool_version, git = git_info(root), environment = env,
+    tool_version = tool_version, git = state$meta$git, environment = env,
     config = cfg, config_effective = cfg_eff, input_mode = a$mode,
     areas = sf::st_drop_geometry(areas), filters_table = filters_table,
     retrieval = retrieval, removed = proc$removed,
@@ -312,15 +278,16 @@ run_assessment <- function(config_path, root) {
     figures = figs, warnings = collector$store$msgs, timings = as.list(timings)
   )
   ctx$limitations <- build_limitations(ctx)
-  ctx_file <- file.path(run_dir, "tables", "run_context.rds")
+  state$meta$limitations <- as.list(ctx$limitations)
+  # the context only feeds the report template; it is not a run product
+  ctx_file <- tempfile("run_context_", fileext = ".rds")
+  on.exit(unlink(ctx_file), add = TRUE)
   saveRDS(ctx, ctx_file)
   run_step("render PDF report", render_report(ctx_file, file.path(root, "report", "report_template.Rmd"),
                                               file.path(run_dir, "report", "gbif_area_assessment.pdf")), timings)
 
   dur <- round(as.numeric(difftime(Sys.time(), started, units = "secs")), 1)
-  yaml::write_yaml(list(status = "completed", run_id = .yq(run_id), lineage = lineage, duration_seconds = dur,
-                        finished_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z")),
-                   file.path(run_dir, "run_status.yaml"))
   lg_info("Analysis completed successfully (", dur, " s). Results: ", run_dir)
+  write_run_metadata(state, "completed", collector$store$msgs)
   invisible(TRUE)
 }

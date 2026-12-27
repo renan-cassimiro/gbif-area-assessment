@@ -1,77 +1,29 @@
 # Post-retrieval filtering of cached GBIF records -------------------------------
 #
 # Independent from acquisition: this module only READS existing cache entries,
-# never calls rgbif, never writes inside the cache. See scripts/filter.R.
+# never calls rgbif, never writes inside the cache. See scripts/run_raster_filtering.R.
 
-.SUPPORTED_CACHE_SCHEMAS <- 1L
 .RASTER_CHUNK_SIZE <- 500000L
-
-# Filter registry ---------------------------------------------------------------
-
-#' Registry of implemented filters (the extension point for new filters)
-#'
-#' Each filter is a list with a stable `id`, a `category`, the configuration
-#' `name` under `filters.<category>.<name>`, and three functions:
-#' \itemize{
-#'   \item `validate(node, root)`: validate its configuration node and return
-#'     normalised parameters (a plain list, safe to serialise);
-#'   \item `apply(records, params)`: receive the current `sf` records (with
-#'     `area_id`) and return `list(retained, removed, meta)` where `removed` has
-#'     columns `area_id`, `reason`, `n_removed`;
-#'   \item `describe(params)`: a data frame (`parameter`, `value`) for reports.
-#' }
-#' Filters run in registry order (sorted by category, then id). Only
-#' `spatial.raster` is implemented in this version; no quality filters exist.
-#'
-#' @return A named list of filter specifications.
-#' @export
-filter_registry <- function() {
-  reg <- list(
-    spatial.raster = list(
-      id = "spatial.raster", category = "spatial", name = "raster",
-      validate = validate_raster_filter,
-      apply = apply_raster_filter,
-      describe = describe_raster_filter
-    )
-  )
-  reg[order(vapply(reg, `[[`, "", "category"), vapply(reg, `[[`, "", "id"))]
-}
 
 # Configuration -----------------------------------------------------------------
 
-.filter_config_defaults <- function() {
-  list(
-    project = list(name = "gbif_area_assessment"),
-    input = list(cache_entries = NULL, from_run = NULL),
-    filters = list(),
-    analysis = list(top_n = 10L, density_cell_km = 5, metric_crs = "auto",
-                    max_map_points = 50000L, low_coverage_pct = 20),
-    output = list(directory = "results/filtering", spatial_format = "geoparquet", run_label = NULL,
-                  darwin_core = list(enabled = FALSE)),
-    logging = list(level = "INFO")
-  )
-}
-
-#' Validate the filtering configuration
+#' Validate the raster filtering configuration
 #'
-#' Completes defaults, validates inputs, analysis settings and every enabled
-#' filter (including opening the raster to check its CRS), and resolves paths
-#' against the project root. No GBIF access is involved.
+#' Validates every key, the inputs, analysis settings and the raster filter
+#' (including opening the raster to check its CRS) and resolves paths against
+#' the project root. No GBIF access is involved.
 #'
 #' @param cfg Raw configuration list from [read_config()].
 #' @param root Project root directory.
-#' @return A normalised configuration with `paths` (resolved `cache_entries`,
-#'   `output`) and `filters_enabled` (list of `list(spec, params)`).
+#' @return The configuration with `paths`, `parent_run` and `raster_params` added.
 #' @export
 validate_filter_config <- function(cfg, root) {
-  defaults <- .filter_config_defaults()
-  extra <- setdiff(names(cfg), names(defaults))
-  if (length(extra)) lg_warn("Unknown top-level configuration keys ignored: ", paste(extra, collapse = ", "))
-  cfg <- utils::modifyList(defaults, cfg[intersect(names(cfg), names(defaults))])
+  check_keys(cfg, c("project", "input", "filters", "analysis", "output", "logging"))
+  check_keys(cfg$project, "name", "project")
+  .check_string(cfg$project$name, "project.name")
 
-  nm <- cfg$project$name
-  if (!is.character(nm) || length(nm) != 1 || !nzchar(nm)) abort_config("project.name must be a non-empty string")
-
+  # exactly one of the two input forms is set; the other is null
+  check_keys(cfg$input, c("from_run", "cache_entries"), "input")
   ce <- unlist(cfg$input$cache_entries, use.names = FALSE)
   from_run <- cfg$input$from_run
   parent <- NULL
@@ -88,67 +40,32 @@ validate_filter_config <- function(cfg, root) {
     abort_config("input.cache_entries has duplicate entries: ", paste(unique(resolved[duplicated(resolved)]), collapse = ", "))
   }
 
-  an <- cfg$analysis
-  .check_number(an$top_n, "analysis.top_n", 1, 1000, TRUE)
-  .check_number(an$density_cell_km, "analysis.density_cell_km", 0.001, 10000)
-  .check_number(an$max_map_points, "analysis.max_map_points", 100, 5e6, TRUE)
-  .check_number(an$low_coverage_pct, "analysis.low_coverage_pct", 0, 100)
-  if (!is.character(an$metric_crs) || length(an$metric_crs) != 1) abort_config("analysis.metric_crs must be a string")
-  if (!is.character(cfg$output$directory) || !nzchar(cfg$output$directory)) {
-    abort_config("output.directory must be a non-empty string")
-  }
+  validate_analysis(cfg$analysis)
+  check_keys(cfg$output, c("directory", "spatial_format", "run_label", "darwin_core"), "output")
+  .check_string(cfg$output$directory, "output.directory")
   validate_output_options(cfg$output)
+  check_keys(cfg$logging, "level", "logging")
   cfg$logging$level <- normalise_log_level(cfg$logging$level)
 
+  check_keys(cfg$filters, "spatial", "filters")
+  check_keys(cfg$filters$spatial, "raster", "filters.spatial")
+  node <- cfg$filters$spatial$raster
+  check_keys(node, c("enabled", "path", "accepted_values"), "filters.spatial.raster")
+  .check_flag(node$enabled, "filters.spatial.raster.enabled")
+  if (!node$enabled) abort_config("no filter is enabled; set filters.spatial.raster.enabled: true")
+
   cfg$parent_run <- parent
-  cfg$filters_enabled <- .resolve_enabled_filters(cfg$filters, root)
+  cfg$raster_params <- validate_raster_filter(node, root)
   cfg$paths <- list(root = root, cache_entries = unname(resolved),
                     output = resolve_path(cfg$output$directory, root))
   cfg
-}
-
-.resolve_enabled_filters <- function(filters, root) {
-  reg <- filter_registry()
-  cats <- unique(vapply(reg, `[[`, "", "category"))
-  if (length(filters) > 0 && (!is.list(filters) || is.null(names(filters)))) {
-    abort_config("filters must be a mapping of categories (", paste(cats, collapse = ", "), ")")
-  }
-  bad_cat <- setdiff(names(filters), cats)
-  if (length(bad_cat)) {
-    abort_config("unsupported filter categor", if (length(bad_cat) > 1) "ies" else "y", ": ",
-                 paste(bad_cat, collapse = ", "), ". Implemented: ", paste(cats, collapse = ", "))
-  }
-  for (cat in names(filters)) {
-    known <- vapply(Filter(function(s) s$category == cat, reg), `[[`, "", "name")
-    bad <- setdiff(names(filters[[cat]]), known)
-    if (length(bad)) {
-      abort_config("unsupported filter(s) in filters.", cat, ": ", paste(bad, collapse = ", "),
-                   ". Implemented: ", paste(known, collapse = ", "))
-    }
-  }
-  enabled <- list()
-  for (spec in reg) {
-    node <- filters[[spec$category]][[spec$name]]
-    if (is.null(node)) next
-    flag <- if (is.list(node)) node$enabled else NULL
-    if (!is.logical(flag) || length(flag) != 1 || is.na(flag)) {
-      abort_config("filters.", spec$category, ".", spec$name, ".enabled must be true or false")
-    }
-    if (!flag) {
-      lg_info("Filter ", spec$id, " is disabled in the configuration")
-      next
-    }
-    enabled[[spec$id]] <- list(spec = spec, params = spec$validate(node, root))
-  }
-  if (length(enabled) == 0) abort_config("no filter is enabled; enable at least one filter (e.g. filters.spatial.raster.enabled: true)")
-  enabled
 }
 
 # Parent (assessment) run ----------------------------------------------------------
 
 #' Read an assessment run to derive its cache entries
 #'
-#' Uses only files written by `run_assessment()`: `run_status.yaml` (must be
+#' Uses only files written by `run_assessment()`: `run_metadata.yaml` (must be
 #' `completed`), `config_effective.yaml` (cache directory) and
 #' `tables/retrieval.csv` (cache key per area). Nothing is modified.
 #'
@@ -160,7 +77,10 @@ read_parent_run <- function(path, root) {
   if (!is.character(path) || length(path) != 1 || !nzchar(path)) abort_config("input.from_run must be a directory path")
   dir <- normalizePath(resolve_path(path, root), winslash = "/", mustWork = FALSE)
   if (!dir.exists(dir)) abort_config("input.from_run directory not found: ", dir)
-  need <- file.path(dir, c("run_status.yaml", "config_effective.yaml", "tables/retrieval.csv"))
+  if (file.exists(file.path(dir, "run_status.yaml")) && !file.exists(file.path(dir, .METADATA_FILE))) {
+    abort_config("input.from_run was produced by an earlier version (run_status.yaml); its cache entries use an incompatible schema. Run the assessment again: ", dir)
+  }
+  need <- file.path(dir, c(.METADATA_FILE, "config_effective.yaml", "tables/retrieval.csv"))
   miss <- need[!file.exists(need)]
   if (length(miss)) abort_config("input.from_run is not a completed assessment run (missing ", paste(basename(miss), collapse = ", "), "): ", dir)
   st <- yaml::read_yaml(need[1])
@@ -216,6 +136,9 @@ validate_raster_filter <- function(node, root) {
   path <- normalizePath(resolve_path(p, root), winslash = "/", mustWork = FALSE)
   if (!file.exists(path) || dir.exists(path)) abort_config("raster file not found: ", path)
 
+  if (is.list(node$accepted_values) && !all(vapply(node$accepted_values, is.numeric, NA))) {
+    abort_config("accepted_values must be numeric raster cell codes; category-label matching is not supported in this version")
+  }
   av <- unlist(node$accepted_values, use.names = FALSE)
   if (is.null(av) || length(av) == 0) abort_config("filters.spatial.raster.accepted_values must be a non-empty vector")
   if (is.character(av)) {
@@ -350,9 +273,9 @@ load_filter_inputs <- function(entries) {
     key <- meta$cache_key
     if (!is.character(key) || length(key) != 1 || !nzchar(key)) stop("meta.yaml has no cache_key: ", fm, call. = FALSE)
     schema <- suppressWarnings(as.integer(meta$cache_schema))
-    if (length(schema) != 1 || is.na(schema) || !schema %in% .SUPPORTED_CACHE_SCHEMAS) {
+    if (length(schema) != 1 || is.na(schema) || schema != .CACHE_SCHEMA_VERSION) {
       stop("Unsupported cache_schema '", meta$cache_schema %||% "NULL", "' in ", fm, " (supported: ",
-           paste(.SUPPORTED_CACHE_SCHEMAS, collapse = ", "), ")", call. = FALSE)
+           .CACHE_SCHEMA_VERSION, "). Entries from earlier versions must be downloaded again.", call. = FALSE)
     }
     area <- meta$area_id
     if (!is.character(area) || length(area) != 1 || !nzchar(area)) stop("meta.yaml has no area_id: ", fm, call. = FALSE)
@@ -373,7 +296,7 @@ load_filter_inputs <- function(entries) {
     recs[[area]] <- records; metas[[area]] <- meta
     rows[[length(rows) + 1]] <- data.frame(
       area_id = area, cache_key = key, cache_dir = normalizePath(dir, winslash = "/"),
-      method = as.character(meta$method %||% "search"), queried_at = as.character(meta$queried_at %||% NA),
+      method = as.character(meta$method %||% "download"), queried_at = as.character(meta$queried_at %||% NA),
       n_records_meta = as.numeric(meta$n_records %||% NA), n_records_loaded = NROW(records),
       query_filters = fstr, download_doi = as.character(meta$download_doi %||% NA),
       dataset_type = as.character(meta$dataset_type %||% NA), download_format = as.character(meta$download_format %||% NA),
@@ -555,44 +478,36 @@ compare_events <- function(pre, post, area_ids) {
 
 # Filtering stages ------------------------------------------------------------------
 
-#' Run the enabled filters sequentially with stage accounting
+#' Apply the raster filter with stage accounting
 #'
-#' For every stage the denominator is the set of records passed into it (after
-#' previous stages), so per-stage removals must not be summed as if unique.
+#' Stage 1 is the technical validation; the raster filter is stage 2 and its
+#' denominator is the set of technically valid records.
 #'
 #' @param records `sf` records (technically valid, with `area_id`).
-#' @param enabled List of `list(spec, params)` from the validated configuration.
+#' @param params Output of [validate_raster_filter()].
 #' @param area_ids Area identifiers (zero counts are kept).
 #' @return A list with `records`, `removed`, `stages` and `applied` (metadata).
 #' @export
-apply_filters <- function(records, enabled, area_ids) {
-  cur <- records
-  removed <- list(); stages <- list(); applied <- list()
-  for (i in seq_along(enabled)) {
-    spec <- enabled[[i]]$spec; params <- enabled[[i]]$params
-    lg_info("Applying filter ", spec$id, " (", spec$category, ") to ", nrow(cur), " records")
-    t0 <- Sys.time()
-    res <- spec$apply(cur, params)
-    n_in <- .counts_by_area(cur$area_id, area_ids)
-    n_out <- .counts_by_area(res$retained$area_id, area_ids)
-    rem <- res$removed
-    n_rem_tab <- if (nrow(rem)) tapply(rem$n_removed, factor(rem$area_id, levels = area_ids), sum) else rep(NA, length(area_ids))
-    n_rem_tab[is.na(n_rem_tab)] <- 0
-    if (!identical(as.integer(n_in - n_out), as.integer(n_rem_tab))) {
-      stop("Internal accounting error in filter ", spec$id, ": removed counts do not match input minus retained", call. = FALSE)
-    }
-    stages[[i]] <- data.frame(area_id = area_ids, stage_order = i + 1L, stage_type = "filter", filter_id = spec$id,
-                              category = spec$category, n_input = n_in, n_retained = n_out, n_removed = n_in - n_out,
-                              stringsAsFactors = FALSE)
-    if (nrow(rem)) removed[[i]] <- data.frame(area_id = rem$area_id, stage_type = "filter", filter_id = spec$id,
-                                              reason = rem$reason, n_removed = rem$n_removed, stringsAsFactors = FALSE)
-    applied[[i]] <- list(id = spec$id, category = spec$category, parameters = spec$describe(params),
-                         n_input = sum(n_in), n_retained = sum(n_out),
-                         duration_seconds = round(as.numeric(difftime(Sys.time(), t0, units = "secs")), 2))
-    cur <- res$retained
+filter_with_accounting <- function(records, params, area_ids) {
+  lg_info("Applying filter spatial.raster (spatial) to ", nrow(records), " records")
+  t0 <- Sys.time()
+  res <- apply_raster_filter(records, params)
+  n_in <- .counts_by_area(records$area_id, area_ids)
+  n_out <- .counts_by_area(res$retained$area_id, area_ids)
+  rem <- res$removed
+  n_rem <- vapply(area_ids, function(id) sum(rem$n_removed[rem$area_id == id]), numeric(1))
+  if (!identical(as.integer(n_in - n_out), as.integer(n_rem))) {
+    stop("Internal accounting error in the raster filter: removed counts do not match input minus retained", call. = FALSE)
   }
-  list(records = cur, removed = do.call(rbind, Filter(Negate(is.null), removed)),
-       stages = do.call(rbind, stages), applied = applied)
+  stages <- data.frame(area_id = area_ids, stage_order = 2L, stage_type = "filter", filter_id = "spatial.raster",
+                       category = "spatial", n_input = n_in, n_retained = n_out, n_removed = n_in - n_out,
+                       stringsAsFactors = FALSE)
+  removed <- if (nrow(rem)) data.frame(area_id = rem$area_id, stage_type = "filter", filter_id = "spatial.raster",
+                                       reason = rem$reason, n_removed = rem$n_removed, stringsAsFactors = FALSE)
+  applied <- list(list(id = "spatial.raster", category = "spatial", parameters = describe_raster_filter(params),
+                       n_input = sum(n_in), n_retained = sum(n_out),
+                       duration_seconds = round(as.numeric(difftime(Sys.time(), t0, units = "secs")), 2)))
+  list(records = res$retained, removed = removed, stages = stages, applied = applied)
 }
 
 #' Objective limitations for the filtering report
@@ -629,9 +544,9 @@ build_filtering_limitations <- function(ctx) {
 
 # Orchestrator -----------------------------------------------------------------------
 
-#' Run the independent filtering workflow
+#' Run the independent raster filtering workflow
 #'
-#' Entry point of `scripts/filter.R`. Reads only explicit cache entries, never
+#' Entry point of `scripts/run_raster_filtering.R`. Reads only explicit cache entries, never
 #' calls GBIF, never writes inside the cache, and writes everything under a new
 #' run directory. Errors are logged and turned into a non-zero status.
 #'
@@ -656,9 +571,7 @@ run_filtering <- function(config_path, root) {
     lg_error("Filtering aborted; no final report was produced.")
     if (!is.null(state$run_dir)) {
       unchanged <- if (is.null(state$inputs)) NA else tryCatch(verify_inputs_unchanged(state$inputs), error = function(e2) FALSE)
-      try(yaml::write_yaml(list(status = "failed", error = conditionMessage(e), lineage = state$lineage, inputs_unchanged = unchanged,
-                                finished_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z")),
-                           file.path(state$run_dir, "run_status.yaml")), silent = TRUE)
+      try(write_run_metadata(state, "failed", collector$store$msgs, error = conditionMessage(e), inputs_unchanged = unchanged), silent = TRUE)
     }
     FALSE
   })
@@ -668,6 +581,8 @@ run_filtering <- function(config_path, root) {
 .run_filtering_pipeline <- function(config_path, root, collector, state) {
   started <- Sys.time()
   timings <- new.env(parent = emptyenv())
+  state$timings <- timings
+  state$started <- started
   lg_info("Starting GBIF occurrence filtering (no GBIF access; cache is read-only)")
 
   raw_cfg <- run_step("read configuration", read_config(config_path), timings)
@@ -687,20 +602,20 @@ run_filtering <- function(config_path, root) {
                   cache_keys = NULL)
   state$lineage <- lineage
   for (d in c("figures", "spatial", "tables", "logs", "report")) ensure_dir(file.path(run_dir, d))
+  state$meta <- new_run_metadata(config_path, root, started)
   state$run_dir <- run_dir
   add_log_file(file.path(run_dir, "logs", paste0(prefix, "run_", run_id, ".log")))
-  file.copy(config_path, file.path(run_dir, "config_original.yaml"))
-  cfg_eff <- cfg[setdiff(names(cfg), c("filters_enabled", "paths", "parent_run"))]
-  cfg_eff$filters_effective <- lapply(cfg$filters_enabled, function(e) list(id = e$spec$id, category = e$spec$category, params = e$params))
-  yaml::write_yaml(cfg_eff, file.path(run_dir, "config_effective.yaml"))
+  save_effective_config(config_path, run_dir)
+  cfg_eff <- cfg[setdiff(names(cfg), c("raster_params", "paths", "parent_run"))]
+  cfg_eff$filters_effective <- list(spatial.raster = list(id = "spatial.raster", category = "spatial", params = cfg$raster_params))
+  state$meta$config <- cfg_eff
   lg_info("Run directory: ", run_dir)
   lg_info("Effective configuration:\n", yaml::as.yaml(cfg_eff))
 
-  tool_version <- get_tool_version(root)
-  env <- environment_info(root)
-  git <- git_info(root)
+  tool_version <- state$meta$pipeline$version
+  env <- state$meta$environment
+  git <- state$meta$git
   if (!git$available) lg_warn("Git information unavailable")
-  if (!env$renv_active) lg_warn("renv is not active for this project; the run may not be reproducible")
 
   # inputs --------------------------------------------------------------------------
   loaded <- run_step("load cache entries", load_filter_inputs(cfg$paths$cache_entries), timings)
@@ -708,6 +623,8 @@ run_filtering <- function(config_path, root) {
   area_ids <- loaded$inputs$area_id
   lineage$cache_keys <- as.list(stats::setNames(loaded$inputs$cache_key, area_ids))
   state$lineage <- lineage
+  state$meta$sources <- list(cache_entries = loaded$inputs,
+                             auxiliary_data = list(raster = cfg$raster_params$path, raster_md5 = cfg$raster_params$raster$md5))
   top_n <- cfg$analysis$top_n; cell_km <- cfg$analysis$density_cell_km
 
   areas <- NULL; metric_crs <- NULL
@@ -740,7 +657,7 @@ run_filtering <- function(config_path, root) {
     ev_pre <- run_step("pre-filter sampling events", calculate_event_metrics(valid, area_ids, top_n), timings)
   }
 
-  fr <- run_step("apply filters", apply_filters(valid, cfg$filters_enabled, area_ids), timings)
+  fr <- run_step("apply filters", filter_with_accounting(valid, cfg$raster_params, area_ids), timings)
   lg_info("Records after all filters: ", nrow(fr$records))
   if (nrow(fr$records) == 0) lg_warn("No records remain after filtering; empty tables and report will be produced")
   prof_after <- run_step("post-filter profile", calculate_profile(fr$records, area_ids, top_n, areas, metric_crs, cell_km), timings)
@@ -841,7 +758,7 @@ run_filtering <- function(config_path, root) {
     generated_at = format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z"), tool_version = tool_version, git = git, environment = env,
     config = cfg_eff, config_effective = cfg_eff, inputs = loaded$inputs, applied = fr$applied,
     filters_applied = filters_applied,
-    raster = lapply(cfg$filters_enabled, function(e) e$params)[["spatial.raster"]],
+    raster = cfg$raster_params,
     areas = data.frame(area_id = area_ids, geometry_available = loaded$inputs$geometry_available,
                        area_km2 = if (is.null(areas)) NA_real_ else areas$area_km2[match(area_ids, areas$area_id)], stringsAsFactors = FALSE),
     stages = stages, removed = removed, profiles = lapply(profiles, function(p) p[c("summary", "by_year")]),
@@ -850,17 +767,18 @@ run_filtering <- function(config_path, root) {
                                    protocols_after = ev_post$protocols) else NULL,
     timings = as.list(timings))
   ctx$limitations <- build_filtering_limitations(ctx)
-  ctx_file <- file.path(run_dir, "tables", "run_context.rds")
+  state$meta$limitations <- as.list(ctx$limitations)
+  # the context only feeds the report template; it is not a run product
+  ctx_file <- tempfile("run_context_", fileext = ".rds")
+  on.exit(unlink(ctx_file), add = TRUE)
   saveRDS(ctx, ctx_file)
   run_step("render PDF report", render_report(ctx_file, file.path(root, "report", "filtering_report_template.Rmd"),
                                               file.path(run_dir, "report", "filtering_report.pdf")), timings)
 
   unchanged <- verify_inputs_unchanged(loaded$inputs)
   dur <- round(as.numeric(difftime(Sys.time(), started, units = "secs")), 1)
-  yaml::write_yaml(list(status = "completed", run_id = .yq(run_id), lineage = lineage, duration_seconds = dur, inputs_unchanged = unchanged,
-                        n_raw = nrow(raw), n_pre_filter = nrow(valid), n_retained = nrow(fr$records),
-                        finished_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z")),
-                   file.path(run_dir, "run_status.yaml"))
   lg_info("Filtering completed successfully (", dur, " s). Results: ", run_dir)
+  write_run_metadata(state, "completed", collector$store$msgs, inputs_unchanged = unchanged,
+                     record_counts = list(n_raw = nrow(raw), n_pre_filter = nrow(valid), n_retained = nrow(fr$records)))
   invisible(TRUE)
 }

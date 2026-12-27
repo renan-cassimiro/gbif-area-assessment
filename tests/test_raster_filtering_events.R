@@ -5,8 +5,8 @@
 file_arg <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))[1]
 root <- normalizePath(file.path(dirname(file_arg), ".."), mustWork = TRUE)
 Sys.unsetenv(c("GBIF_USER", "GBIF_PWD", "GBIF_EMAIL"))
-app <- new.env(parent = globalenv())
-for (f in sort(list.files(file.path(root, "R"), pattern = "\\.R$", full.names = TRUE))) sys.source(f, envir = app, keep.source = FALSE)
+source(file.path(root, "tests", "helpers.R"))
+app <- load_app("raster")
 invisible(app$setup_logging("ERROR"))
 `%||%` <- function(x, y) if (is.null(x)) y else x
 results <- list()
@@ -47,7 +47,7 @@ O <- finish(data.frame(decimalLongitude = lon(c(1, 2, 8)), decimalLatitude = lat
 cache_root <- file.path(td, "cache"); dir.create(cache_root)
 entry <- function(area_id, df, extra = list()) {
   key <- rlang::hash(area_id)
-  meta <- c(list(cache_key = key, area_id = area_id, cache_schema = 1L, n_records = nrow(df), geometry_wkt = wkt,
+  meta <- c(list(cache_key = key, area_id = area_id, cache_schema = 2L, n_records = nrow(df), geometry_wkt = wkt,
                  filters = list(), queried_at = "2026-01-01T00:00:00+0000", method = "download"), extra)
   app$save_gbif_cache(cache_root, key, df, meta); file.path(cache_root, key)
 }
@@ -60,7 +60,7 @@ write_cfg <- function(name, entries, label = NULL) {
                "filters:", "  spatial:", "    raster:", "      enabled: true", paste0("      path: \"", rfile, "\""), "      accepted_values: [1, 3]",
                "analysis:", "  density_cell_km: 100", "output:", paste0("  directory: \"", file.path(td, sub("\\.yaml$", "", name)), "\""),
                "  spatial_format: geoparquet", "logging:", "  level: ERROR"), f)
-  f
+  complete_config(f, "raster")
 }
 run <- function(name, entries) { rc <- quiet(app$run_filtering(write_cfg(name, entries), root)); d <- list.dirs(file.path(td, sub("\\.yaml$", "", name)), recursive = FALSE); list(rc = rc, dir = d[1]) }
 md5 <- function(es) unlist(lapply(es, function(e) tools::md5sum(file.path(e, c("records.rds", "meta.yaml")))))
@@ -68,7 +68,7 @@ md5_before <- md5(c(eA, eB, eO))
 
 # ---- sampling-event run -------------------------------------------------------------------------
 r1 <- run("ev1.yaml", c(eA, eB)); rd <- r1$dir
-check("events run: completes", r1$rc == 0L && identical(yaml::read_yaml(file.path(rd, "run_status.yaml"))$status, "completed"))
+check("events run: completes", r1$rc == 0L && identical(yaml::read_yaml(file.path(rd, "run_metadata.yaml"))$status, "completed"))
 tab <- function(n) read.csv(file.path(rd, "tables", paste0(n, ".csv")), stringsAsFactors = FALSE)
 check("events run: event tables are written", all(file.exists(file.path(rd, "tables", paste0(c("events_comparison", "events_before_filter", "events_after_filter",
       "events_summary_before", "events_summary_after", "events_protocols_after"), ".csv")))))
@@ -87,8 +87,8 @@ ie <- tab("input_entries")
 check("input entries record the dataset type and download format", all(ie$dataset_type == "SAMPLING_EVENT") && all(ie$download_format == "DWCA"))
 pe <- arrow::read_parquet(file.path(rd, "spatial", "gbif_filtered_events.parquet"))
 check("spatial: gbif_filtered_events layer has one point per retained event", nrow(pe) == 5 && "geometry" %in% names(pe) && file.exists(file.path(rd, "spatial", "gbif_filtered_records.parquet")))
-ctx <- readRDS(file.path(rd, "tables", "run_context.rds"))
-check("report: events context and limitations are present and the PDF is produced", !is.null(ctx$events) && any(grepl("lost when all its records|an event is lost", ctx$limitations)) &&
+ctx <- yaml::read_yaml(file.path(rd, "run_metadata.yaml"))
+check("report: events context and limitations are present and the PDF is produced", any(grepl("lost when all its records|an event is lost", unlist(ctx$limitations))) &&
       file.exists(file.path(rd, "report", "filtering_report.pdf")))
 check("cache files are unchanged", identical(md5(c(eA, eB, eO)), md5_before))
 
@@ -97,7 +97,7 @@ Sys.sleep(1.1)
 r2 <- run("occ.yaml", c(eO)); rd2 <- r2$dir
 check("occurrence-only run: completes with no event tables, layer or report section",
       r2$rc == 0L && !any(grepl("^events_", list.files(file.path(rd2, "tables")))) && !file.exists(file.path(rd2, "spatial", "gbif_filtered_events.parquet")) &&
-      is.null(readRDS(file.path(rd2, "tables", "run_context.rds"))$events))
+      !any(grepl("event is lost", unlist(yaml::read_yaml(file.path(rd2, "run_metadata.yaml"))$limitations))))
 
 # ---- mixed entries: events only where the cache says so --------------------------------------------------------
 Sys.sleep(1.1)

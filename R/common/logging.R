@@ -2,6 +2,15 @@
 
 .log_levels <- c("DEBUG", "INFO", "WARN", "ERROR")
 
+# Lines logged before the run directory exists are kept and written to the file.
+.log_state <- new.env(parent = emptyenv())
+
+.log_appender <- function(lines) {
+  cat(lines, sep = "\n", file = stderr())
+  if (is.null(.log_state$file)) .log_state$buffer <- c(.log_state$buffer, lines)
+  else cat(lines, sep = "\n", file = .log_state$file, append = TRUE)
+}
+
 #' Normalise a log level name
 #' @param level Character level (`DEBUG`, `INFO`, `WARN`/`WARNING`, `ERROR`).
 #' @return One of `.log_levels`.
@@ -31,7 +40,9 @@ setup_logging <- function(level = "INFO") {
   )
   logger::log_layout(layout, index = 1)
   logger::log_threshold(getExportedValue("logger", lv), index = 1)
-  logger::log_appender(logger::appender_console, index = 1)
+  .log_state$file <- NULL
+  .log_state$buffer <- character()
+  logger::log_appender(.log_appender, index = 1)
 
   store <- new.env(parent = emptyenv())
   store$msgs <- character()
@@ -61,8 +72,9 @@ set_log_level <- function(level) {
 #' @export
 add_log_file <- function(file) {
   ensure_dir(dirname(file))
-  if (!file.exists(file)) file.create(file)
-  logger::log_appender(logger::appender_tee(file), index = 1)
+  cat(.log_state$buffer, sep = "\n", file = file, append = TRUE)
+  .log_state$file <- file
+  .log_state$buffer <- character()
   invisible(file)
 }
 

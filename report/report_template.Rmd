@@ -36,13 +36,12 @@ n_areas <- nrow(ctx$areas)
 env <- ctx$environment
 kv <- data.frame(
   Item = c("Project", "Run", "Generated at", "Tool version", "Git",
-           "R", "Platform", "renv active", "renv.lock md5", "Config file"),
+           "R", "Platform", "Conda environment", "Config file"),
   Value = c(ctx$project, ctx$run_id, ctx$generated_at, ctx$tool_version,
             if (ctx$git$available) paste0(ctx$git$commit, " (", ctx$git$branch,
                                           if (isTRUE(ctx$git$dirty)) ", uncommitted changes" else "", ")") else "not available",
             env$r_version, env$platform,
-            if (env$renv_active) "yes" else "no",
-            if (is.na(env$renv_lock_md5)) "no renv.lock" else env$renv_lock_md5,
+            if (is.na(env$conda_env)) "not reported" else env$conda_env,
             ctx$config_path),
   stringsAsFactors = FALSE)
 lin <- ctx$lineage

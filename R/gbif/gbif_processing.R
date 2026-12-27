@@ -2,6 +2,35 @@
 
 .tax_cols <- c("kingdom", "phylum", "class", "order", "family", "genus", "species", "scientificName")
 
+# Make column types consistent across data frames before binding.
+.harmonize_types <- function(dfs) {
+  dfs <- Filter(function(d) !is.null(d) && ncol(d) > 0, dfs)
+  cols <- unique(unlist(lapply(dfs, names)))
+  conv <- list(double = as.numeric, integer = as.integer, character = as.character, logical = as.logical)
+  for (col in cols) {
+    info <- lapply(dfs, function(d) if (col %in% names(d)) list(type = typeof(d[[col]]), allna = all(is.na(d[[col]]))))
+    info <- Filter(Negate(is.null), info)
+    types <- unique(vapply(info, `[[`, "", "type"))
+    if (length(types) <= 1 || "list" %in% types) next
+    informative <- unique(vapply(Filter(function(i) !i$allna, info), `[[`, "", "type"))
+    target <- if (length(informative) == 1) informative else "character"
+    f <- conv[[target]] %||% as.character
+    for (k in seq_along(dfs)) if (col %in% names(dfs[[k]])) dfs[[k]][[col]] <- f(dfs[[k]][[col]])
+    lg_debug("Column '", col, "' coerced to ", target, " to combine results")
+  }
+  dfs
+}
+
+#' Bind data frames with differing column types safely
+#' @param dfs List of data frames.
+#' @return A single data frame (tibble).
+#' @keywords internal
+bind_records <- function(dfs) {
+  dfs <- .harmonize_types(dfs)
+  if (length(dfs) == 0) return(dplyr::tibble())
+  dplyr::bind_rows(dfs)
+}
+
 #' Combine the raw records of several areas
 #'
 #' Adds `area_id` to each area's records and binds them (types harmonised).
@@ -137,36 +166,3 @@ records_to_sf <- function(records) {
   sf::st_as_sf(records, coords = c("decimalLongitude", "decimalLatitude"), crs = 4326, remove = FALSE)
 }
 
-#' Verify that each record lies inside the area it was queried for
-#'
-#' Points outside the polygon (e.g. boundary effects of the remote spatial
-#' filter) are removed and counted.
-#'
-#' @param records_sf Records from [records_to_sf()] with `area_id`.
-#' @param areas Study areas (`sf`, EPSG:4326).
-#' @param verify If `FALSE`, skip the check (used for downloads, where the
-#'   polygon is applied by GBIF and the check is slow on millions of points).
-#' @return A list with `records` and `removed` (same format as [validate_records()]).
-#' @export
-assign_records_to_areas <- function(records_sf, areas, verify = TRUE) {
-  removed <- data.frame(area_id = character(), reason = character(), n = integer(), stringsAsFactors = FALSE)
-  if (nrow(records_sf) == 0) return(list(records = records_sf, removed = removed))
-  if (!verify) {
-    lg_info("Point-in-polygon verification skipped (GBIF already applied the polygon filter server-side)")
-    return(list(records = records_sf, removed = removed))
-  }
-  keep <- rep(FALSE, nrow(records_sf))
-  for (id in areas$area_id) {
-    idx <- which(records_sf$area_id == id)
-    if (length(idx) == 0) next
-    poly <- sf::st_geometry(areas[areas$area_id == id, ])
-    keep[idx] <- lengths(sf::st_intersects(sf::st_geometry(records_sf)[idx], poly)) > 0
-  }
-  if (any(!keep)) {
-    tab <- as.data.frame(table(area_id = records_sf$area_id[!keep]), stringsAsFactors = FALSE)
-    removed <- data.frame(area_id = tab$area_id, reason = "outside area polygon", n = as.integer(tab$Freq),
-                          stringsAsFactors = FALSE)
-    lg_warn("Removed ", sum(!keep), " record(s) lying outside their area polygon")
-  }
-  list(records = records_sf[keep, ], removed = removed)
-}

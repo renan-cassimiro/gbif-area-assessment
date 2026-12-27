@@ -1,0 +1,37 @@
+# gbif-area-assessment — configuração do Raster filtering
+# Não consulta o GBIF, não usa credenciais e nunca altera o cache.
+# Todas as chaves são obrigatórias (use null quando permitido); chaves desconhecidas são rejeitadas.
+project:
+  name: "gbif_area_assessment"
+input:
+  # Preencha UMA das duas formas; a outra fica null. Execuções e caches da versão anterior não são aceitos.
+  from_run: "outputs/bacia_amazonica_run_YYYYMMDD_HHMMSS"   # PLACEHOLDER: run de assessment concluída
+  cache_entries: null               # ou lista: ["<cache>/<cache_key>", ...], uma por área
+filters:
+  spatial:
+    raster:
+      enabled: true
+      path: "~/grupos/inpa/abiotic_data/amazon_basin/hess2015/processed/wetland_vegetation_dual-season_flood_map_reclassified/LBA_Amazon_wetland_dual-season_veg_flood_3arcsec_reclassified_cog/LBA_Amazon_wetland_dual-season_veg_flood_3arcsec_reclassified_cog.tif"
+      # Tocantins (souza2025): "~/grupos/inpa/abiotic_data/amazon_basin/souza2025/processed/wetland_map_article_multiclass_reclassified_cog/wetland_map_article_multiclass_reclassified_cog.tif"
+      accepted_values: [1]
+analysis:
+  density_cell_km: 5
+  top_n: 10
+  low_coverage_pct: 20
+  max_map_points: 50000
+  metric_crs: "auto"
+output:
+  directory: "outputs/raster_filtering"
+  spatial_format: "geoparquet"      # geoparquet | gpkg
+  run_label: "bacia_amazonica_plantas_colecao_hess2015"   # null = herda o label da run de from_run
+  darwin_core:
+    enabled: true
+    title: null
+    creator: "Renan Cassimiro Brito"   # obrigatório se enabled: true
+    institution: null
+    email: null
+    abstract: null
+    license_text: null
+    language: null
+logging:
+  level: "INFO"

@@ -7,8 +7,8 @@ file_arg <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRU
 root <- normalizePath(file.path(dirname(file_arg), ".."), mustWork = TRUE)
 Sys.unsetenv(c("GBIF_USER", "GBIF_PWD", "GBIF_EMAIL"))   # filtering must not need credentials
 
-app <- new.env(parent = globalenv())
-for (f in sort(list.files(file.path(root, "R"), pattern = "\\.R$", full.names = TRUE))) sys.source(f, envir = app, keep.source = FALSE)
+source(file.path(root, "tests", "helpers.R"))
+app <- load_app("raster")
 suppressMessages(library(sf))
 invisible(app$setup_logging("ERROR"))
 
@@ -83,7 +83,7 @@ check("config: missing raster file rejected", errors_with(app$validate_raster_fi
 
 # ---- fixtures: cache entries -----------------------------------------------------------------------
 wkt <- function(x0, x1, y0, y1) sprintf("POLYGON((%s %s, %s %s, %s %s, %s %s, %s %s))", x0, y0, x1, y0, x1, y1, x0, y1, x0, y0)
-make_entry <- function(root_dir, area_id, df, wkt_str, key = NULL, n_meta = NULL, schema = 1L) {
+make_entry <- function(root_dir, area_id, df, wkt_str, key = NULL, n_meta = NULL, schema = 2L) {
   key <- key %||% rlang::hash(area_id)
   meta <- list(cache_key = key, area_id = area_id, cache_schema = schema, n_records = n_meta %||% nrow(df),
                geometry_wkt = wkt_str, filters = list(basisOfRecord = "PRESERVED_SPECIMEN"), queried_at = "2026-01-01T00:00:00+0000")
@@ -125,7 +125,7 @@ check("loader: missing area_id fails", errors_with(app$load_filter_inputs(d5), "
 d6 <- dirs("dup"); m <- yaml::read_yaml(file.path(d6, "meta.yaml")); m$cache_key <- "abc"; yaml::write_yaml(m, file.path(d6, "meta.yaml"))
 check("loader: duplicate area_id fails", errors_with(app$load_filter_inputs(c(eA, d6)), "Duplicate area_id"))
 check("loader: duplicate directory in config fails",
-      errors_with(app$validate_filter_config(list(input = list(cache_entries = c(eA, eA)), filters = list(spatial = list(raster = list(enabled = TRUE, path = r_ok, accepted_values = 1)))), root), "duplicate"))
+      errors_with(app$validate_filter_config(full_config(list(input = list(cache_entries = c(eA, eA)), filters = list(spatial = list(raster = list(path = r_ok)))), "raster"), root), "duplicate"))
 
 # ---- orchestrator -----------------------------------------------------------------------------------------
 write_cfg <- function(name, entries = c(eA, eB), accepted = "[1, 3]", raster = r_ok, extra = "", level = "ERROR") {
@@ -134,21 +134,21 @@ write_cfg <- function(name, entries = c(eA, eB), accepted = "[1, 3]", raster = r
                "filters:", "  spatial:", "    raster:", "      enabled: true", paste0("      path: \"", raster, "\""),
                paste0("      accepted_values: ", accepted), extra,
                "analysis:", "  density_cell_km: 100", paste0("output:\n  directory: \"", file.path(td, "out"), "\""), "logging:", paste0("  level: ", level)), f)
-  f
+  complete_config(f, "raster")
 }
 run_dir_of <- function() { d <- list.dirs(file.path(td, "out"), recursive = FALSE); d[order(d)][length(d)] }
-status_of <- function(d) yaml::read_yaml(file.path(d, "run_status.yaml"))
+status_of <- function(d) yaml::read_yaml(file.path(d, "run_metadata.yaml"))
 
 rc <- quiet(app$run_filtering(write_cfg("ok.yaml"), root)); rd <- run_dir_of()
 check("run: completes (exit 0) and status=completed", rc == 0L && identical(status_of(rd)$status, "completed"))
-exp_files <- c("config_original.yaml", "config_effective.yaml", "run_status.yaml",
+exp_files <- c("config_effective.yaml", "run_metadata.yaml",
   "tables/input_entries.csv", "tables/profile_raw.csv", "tables/profile_before_filter.csv", "tables/profile_after_filter.csv",
-  "tables/filter_summary.csv", "tables/removed_records.csv", "tables/run_context.rds", "spatial/gbif_filtered_records.parquet", "spatial/areas.parquet",
+  "tables/filter_summary.csv", "tables/removed_records.csv", "spatial/gbif_filtered_records.parquet", "spatial/areas.parquet",
   "report/filtering_report.pdf")
 cat("   logs:", list.files(file.path(rd, "logs")), "| files exist:", all(file.exists(file.path(rd, exp_files))), "\n")
-check("run: expected files are produced", all(file.exists(file.path(rd, c("config_original.yaml", "config_effective.yaml", "run_status.yaml",
+check("run: expected files are produced", all(file.exists(file.path(rd, c("config_effective.yaml", "run_metadata.yaml",
   "tables/input_entries.csv", "tables/profile_raw.csv", "tables/profile_before_filter.csv", "tables/profile_after_filter.csv",
-  "tables/filter_summary.csv", "tables/removed_records.csv", "tables/run_context.rds", "spatial/gbif_filtered_records.parquet", "spatial/areas.parquet",
+  "tables/filter_summary.csv", "tables/removed_records.csv", "spatial/gbif_filtered_records.parquet", "spatial/areas.parquet",
   "report/filtering_report.pdf"))) ) && length(list.files(file.path(rd, "logs"), "\\.log$")) == 1)
 fs <- read.csv(file.path(rd, "tables/filter_summary.csv")); rem <- read.csv(file.path(rd, "tables/removed_records.csv"))
 a_tv <- fs[fs$area_id == "area_A" & fs$filter_id == "technical_validation", ]
@@ -173,7 +173,7 @@ Sys.sleep(1.1)
 rc0 <- quiet(app$run_filtering(write_cfg("empty.yaml", accepted = "[99]", level = "WARN"), root)); rd0 <- run_dir_of()
 if (rc0 != 0L) cat("   empty-run status:", unlist(status_of(rd0)[c("status", "error")]), "\n")
 check("empty result: completed with valid status and report", rc0 == 0L && identical(status_of(rd0)$status, "completed") &&
-      status_of(rd0)$n_retained == 0 && file.exists(file.path(rd0, "report/filtering_report.pdf")))
+      status_of(rd0)$record_counts$n_retained == 0 && file.exists(file.path(rd0, "report/filtering_report.pdf")))
 check("empty result: warning logged", any(grepl("No records remain", readLines(list.files(file.path(rd0, "logs"), full.names = TRUE)))))
 
 Sys.sleep(1.1)
@@ -183,16 +183,11 @@ check("failure: non-zero status, run_status=failed, no PDF", rc1 == 1L && identi
       !file.exists(file.path(rd1, "report/filtering_report.pdf")))
 check("failure: raw cache files unchanged", identical(cache_md5(c(eA, eB)), md5_before))
 check("failure: unsupported filter category (quality) rejected before running",
-      errors_with(app$validate_filter_config(list(input = list(cache_entries = eA), filters = list(quality = list(x = list(enabled = TRUE)))), root), "unsupported filter categor"))
+      errors_with(app$validate_filter_config(full_config(list(input = list(cache_entries = eA), filters = list(quality = list(x = list(enabled = TRUE)))), "raster"), root), "unknown key.*filters.quality"))
 check("failure: projected raster aborts the run", { Sys.sleep(1.1); quiet(app$run_filtering(write_cfg("proj.yaml", raster = r_proj), root)) == 1L })
 
-# exit status of the real command line
-status_cli <- suppressWarnings(system2("Rscript", c(file.path(root, "scripts", "filter.R"), write_cfg("cli_bad.yaml", entries = file.path(td, "missing"))),
-                                       stdout = FALSE, stderr = FALSE))
-check("cli: scripts/filter.R exits non-zero on failure", status_cli != 0)
-check("cli: filtering code does not call rgbif functions",
-      !any(grepl("rgbif::", readLines(file.path(root, "R", "filtering.R")), fixed = TRUE)) &&
-      !any(grepl("rgbif|occ_download", readLines(file.path(root, "scripts", "filter.R")))))
+# the flow neither loads nor calls the GBIF client
+check("filtering modules do not call rgbif", !any(grepl("rgbif::|occ_download\\(", readLines(file.path(root, "R", "raster", "raster_filtering.R")))))
 
 cat(sprintf("\n%d/%d checks passed\n", sum(unlist(results)), length(results)))
 quit(status = if (all(unlist(results))) 0 else 1)

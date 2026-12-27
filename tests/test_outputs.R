@@ -6,8 +6,8 @@
 file_arg <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))[1]
 root <- normalizePath(file.path(dirname(file_arg), ".."), mustWork = TRUE)
 Sys.unsetenv(c("GBIF_USER", "GBIF_PWD", "GBIF_EMAIL"))
-app <- new.env(parent = globalenv())
-for (f in sort(list.files(file.path(root, "R"), pattern = "\\.R$", full.names = TRUE))) sys.source(f, envir = app, keep.source = FALSE)
+source(file.path(root, "tests", "helpers.R"))
+app <- load_app("assessment", "raster")
 suppressMessages(library(sf))
 invisible(app$setup_logging("ERROR"))
 `%||%` <- function(x, y) if (is.null(x)) y else x
@@ -32,14 +32,14 @@ rfile <- file.path(td, "zones.tif"); terra::writeRaster(r, rfile, datatype = "IN
 
 cfg_text <- function(label = "purus_b1", format = "geoparquet", dwc = TRUE, out = "results") c(
   "project:", "  name: test_outputs", "input:", "  area:", "    mode: gpkg", paste0("    path: \"", gpkg, "\""),
-  "gbif:", "  filters:", "    basisOfRecord: [PRESERVED_SPECIMEN]", "  query:", "    method: search",
+  "gbif:", "  filters:", "    basisOfRecord: [PRESERVED_SPECIMEN]", 
   "  cache:", paste0("    directory: \"", file.path(td, "cache"), "\""),
   "analysis:", "  density_cell_km: 5",
   "output:", paste0("  directory: \"", file.path(td, out), "\""), if (!is.null(label)) paste0("  run_label: ", label),
   paste0("  spatial_format: ", format),
   if (dwc) c("  darwin_core:", "    enabled: true", "    creator: \"Test Creator\"", "    institution: \"Test Institute\"", "    email: \"test@example.org\"") ,
   "logging:", "  level: ERROR")
-write_cfg <- function(name, ...) { f <- file.path(td, name); writeLines(cfg_text(...), f); f }
+write_cfg <- function(name, ...) { f <- file.path(td, name); writeLines(cfg_text(...), f); complete_config(f, "assessment") }
 cfg0 <- app$validate_config(app$read_config(write_cfg("fixture.yaml")), root)
 ar <- quiet(app$load_area(cfg0$paths$area, NULL, NULL, FALSE))
 set.seed(7)
@@ -54,12 +54,12 @@ for (i in 1:2) {
     genus = sample(paste0("Gen", 1:6), n, TRUE), species = paste0("Gen", 1:6, " sp", 1:6)[sample(6, n, TRUE)],
     scientificName = "Gen sp", datasetKey = "11111111-2222-3333-4444-555555555555", license = "CC_BY_4_0",
     mysteryCol = paste0("note,\t\"x\"", seq_len(n)), stringsAsFactors = FALSE)
-  meta <- list(cache_key = key, area_id = q$area_id, tool_version = "0.1.0", cache_schema = 1L, geometry_wkt = q$geometry,
+  meta <- list(cache_key = key, area_id = q$area_id, tool_version = "0.1.0", cache_schema = 2L, geometry_wkt = q$geometry,
                filters = q$filters, queried_at = "2026-01-01T00:00:00+0000", n_records = n, n_total_without_filters = n + 5)
   app$save_gbif_cache(cfg0$paths$cache, key, rec, meta)
 }
 assess_dirs <- function(out) list.dirs(file.path(td, out), recursive = FALSE)
-status_of <- function(d) yaml::read_yaml(file.path(d, "run_status.yaml"))
+status_of <- function(d) yaml::read_yaml(file.path(d, "run_metadata.yaml"))
 
 # ---- assessment run: label, GeoParquet, Darwin Core ----------------------------------------------------
 rc <- quiet(app$run_assessment(write_cfg("a1.yaml", out = "res_a1"), root)); ra <- assess_dirs("res_a1")[1]
@@ -121,7 +121,7 @@ fcfg <- function(name, input, label = NULL, dwc = TRUE, extra_out = "") {
                "output:", paste0("  directory: \"", file.path(td, "res_f"), "\""), if (!is.null(label)) paste0("  run_label: ", label),
                if (dwc) c("  darwin_core:", "    enabled: true", "    creator: \"Test Creator\""), extra_out,
                "analysis:", "  density_cell_km: 5", "logging:", "  level: ERROR"), f)
-  f
+  complete_config(f, "raster")
 }
 Sys.sleep(1.1)
 rf <- quiet(app$run_filtering(fcfg("f1.yaml", paste0("  from_run: \"", ra, "\"")), root)); fd <- list.dirs(file.path(td, "res_f"), recursive = FALSE)[1]
@@ -157,12 +157,12 @@ check("from_run: a filtering run is rejected as a parent",
       errors_with(vf(paste0("  from_run: \"", fd, "\"")), "not a completed assessment run|assessment run"))
 bad_run <- file.path(td, "bad_run"); dir.create(file.path(bad_run, "tables"), recursive = TRUE)
 file.copy(file.path(ra, c("config_effective.yaml")), bad_run); file.copy(file.path(ra, "tables/retrieval.csv"), file.path(bad_run, "tables"))
-yaml::write_yaml(list(status = "failed"), file.path(bad_run, "run_status.yaml"))
+yaml::write_yaml(list(status = "failed"), file.path(bad_run, "run_metadata.yaml"))
 check("from_run: a failed parent run is rejected", errors_with(vf(paste0("  from_run: \"", bad_run, "\"")), "did not complete"))
-check("config: invalid run_label rejected", errors_with(app$validate_output_options(list(run_label = "bad label", spatial_format = "gpkg", darwin_core = list(enabled = FALSE))), "run_label"))
-check("config: darwin_core without creator rejected", errors_with(app$validate_output_options(list(spatial_format = "gpkg", darwin_core = list(enabled = TRUE))), "creator is required"))
-check("config: unknown spatial_format rejected", errors_with(app$validate_output_options(list(spatial_format = "shp", darwin_core = list(enabled = FALSE))), "spatial_format"))
-check("config: unknown darwin_core option rejected", errors_with(app$validate_output_options(list(spatial_format = "gpkg", darwin_core = list(enabled = FALSE, foo = 1))), "unknown output.darwin_core"))
+check("config: invalid run_label rejected", errors_with(app$validate_output_options(list(run_label = "bad label", spatial_format = "gpkg", darwin_core = .dwc)), "run_label"))
+check("config: darwin_core without creator rejected", errors_with(app$validate_output_options(list(spatial_format = "gpkg", darwin_core = merge_keep_null(.dwc, list(enabled = TRUE)))), "creator is required"))
+check("config: unknown spatial_format rejected", errors_with(app$validate_output_options(list(spatial_format = "shp", darwin_core = .dwc)), "spatial_format"))
+check("config: unknown darwin_core option rejected", errors_with(app$validate_output_options(list(spatial_format = "gpkg", darwin_core = c(.dwc, list(foo = 1)))), "unknown key.*darwin_core"))
 
 cat(sprintf("\n%d/%d checks passed\n", sum(unlist(results)), length(results)))
 quit(status = if (all(unlist(results))) 0 else 1)

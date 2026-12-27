@@ -1,6 +1,6 @@
 Package: gbifareaassessment
 Title: Exploratory Assessment of GBIF Occurrence Data Availability in Study Areas
-Version: 0.1.0
+Version: 0.2.0
 Authors@R: person(given = "Renan", role = c("aut", "cre"))
 Description: Small, reproducible tool to query, filter, summarise and visualise
     GBIF occurrence records inside one or more study areas, with local caching

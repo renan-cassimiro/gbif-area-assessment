@@ -1,4 +1,12 @@
-# gbif-area-assessment — configuração de exemplo
+# gbif-area-assessment — configuração do Assessment
+# Todas as chaves são obrigatórias (use null quando permitido); chaves desconhecidas são rejeitadas.
+# Credenciais (GBIF_USER, GBIF_PWD, GBIF_EMAIL) vão em ~/.Renviron, nunca aqui.
+#
+# Alternativa Tocantins-Araguaia (trocar os valores correspondentes abaixo):
+#   project.name:     "gbif_area_assessment"
+#   input.area.path:  "../../grupos/inpa/abiotic_data/tocantins_basin/hydrosheds/processed/tocantins_basin_hybas/tocantins_basin_hybas.gpkg"
+#   output.run_label: "tocantins_basin_hybas"
+#   darwin_core.title: "PULSAmazônia - GBIF Sampling Events - Bacia Tocantins-Araguaia"
 # Caminhos relativos são resolvidos a partir da raiz do projeto.
 
 project:
@@ -20,20 +28,14 @@ gbif:
     # year: {min: 2000, max: 2026}
     hasCoordinate: true
 
-  query:
-    method: "download"              # "download" (occ_download, assíncrono, sem teto) ou "search" (paginado, teto de 100 mil)
-    format: "dwca"            # simple_csv | dwca (dwca traz os campos de evento: eventID, parentEventID, samplingProtocol, sampleSize*...)
-    dataset_type: "SAMPLING_EVENT"              # null | SAMPLING_EVENT (só download; exige format: dwca). Ver README: "Dados de sampling event"
-    # --- method: download (exige GBIF_USER, GBIF_PWD, GBIF_EMAIL no ~/.Renviron) ---
-    download_wait_minutes: 720      # tempo máximo de espera pelo GBIF; ao estourar, rodar de novo retoma o mesmo pedido
+  query:                            # a aquisição é sempre por download (occ_download)
+    format: "dwca"                  # simple_csv | dwca (dwca traz os campos de evento)
+    dataset_type: "SAMPLING_EVENT"  # null | SAMPLING_EVENT (exige format: dwca)
+    download_wait_minutes: 720      # ao estourar, rodar de novo retoma o mesmo pedido
     download_poll_seconds: 30
-    keep_download_zip: false        # manter o zip após importar (ocupa disco)
-    # --- method: search ---
-    max_records: 100000
-    page_size: 300
+    keep_download_zip: false
     max_retries: 3
     retry_wait_seconds: 5
-
   cache:
     enabled: true
     directory: "../../grupos/inpa/biotic_data/gbif_occurrences/cache/gbif"
@@ -50,15 +52,15 @@ analysis:                           # parâmetros descritivos (opcionais)
 output:
   write_records_layer: true         # false = não grava a camada gbif_records (útil com milhões de registros)
   spatial_format: "geoparquet"      # geoparquet (um .parquet por camada, GeoParquet 1.0, exige o pacote arrow) | gpkg
-  run_label: "amazon_basin_venticinque2016"                   # prefixo do nome da pasta da run (ex.: "purus_b1" -> purus_b1_run_YYYYMMDD_HHMMSS); use o mesmo no filter.yaml
+  run_label: "amazon_basin_venticinque2016"                   # prefixo do nome da pasta da run (ex.: "purus_b1" -> purus_b1_run_YYYYMMDD_HHMMSS); herdado pelo raster filtering via from_run
   darwin_core:                      # Darwin Core Archive (zip) por área: occurrence.txt + meta.xml + eml.xml + provenance.yaml
     enabled: true
     creator: "Renan Cassimiro Brito"           # obrigatório se enabled: true (o EML exige um criador)
     institution: "USP"
     email: "renancb@usp.br"
     title: "PULSAmazônia - GBIF Sampling Events - Bacia do Amazonas e Tocantins-Araguaia"                  # padrão: "<projeto> - GBIF occurrences - <area>"
-    abstract: "null"
-    license_text: "null"            # padrão: registros mantêm a licença do campo `license`; citar o DOI do download
+    abstract: null
+    license_text: null            # padrão: registros mantêm a licença do campo `license`; citar o DOI do download
     language: "eng"
   directory: "../../grupos/inpa/biotic_data/gbif_occurrences"              # cada execução cria results/[<run_label>_]run_YYYYMMDD_HHMMSS/
 

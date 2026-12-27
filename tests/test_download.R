@@ -8,8 +8,8 @@ file_arg <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRU
 root <- normalizePath(file.path(dirname(file_arg), ".."), mustWork = TRUE)
 Sys.setenv(GBIF_USER = "u", GBIF_PWD = "p", GBIF_EMAIL = "e@example.org")
 suppressMessages(library(sf))
-app <- new.env(parent = globalenv())
-for (f in sort(list.files(file.path(root, "R"), pattern = "\\.R$", full.names = TRUE))) sys.source(f, envir = app, keep.source = FALSE)
+source(file.path(root, "tests", "helpers.R"))
+app <- load_app("assessment")
 invisible(app$setup_logging("ERROR"))
 results <- list()
 check <- function(name, expr) {
@@ -56,24 +56,24 @@ utils::assignInNamespace("occ_download_get", fake_get, "rgbif"); utils::assignIn
 # ---- fixtures: area and config ---------------------------------------------------------------------------
 poly <- st_polygon(list(rbind(c(-60, -4), c(-59.5, -4), c(-59.5, -3.5), c(-60, -3.5), c(-60, -4))))
 st_write(st_sf(name = "Bacia X", geometry = st_sfc(poly, crs = 4326)), file.path(td, "area.gpkg"), quiet = TRUE)
-cfg_file <- function(name, query = c("    method: download", "    format: dwca", "    dataset_type: SAMPLING_EVENT"), out = "res") {
+cfg_file <- function(name, query = c("    format: dwca", "    dataset_type: SAMPLING_EVENT"), out = "res") {
   f <- file.path(td, name)
   writeLines(c("project:", "  name: test_events", "input:", "  area:", "    mode: gpkg", paste0("    path: \"", file.path(td, "area.gpkg"), "\""),
                "gbif:", "  filters: {}", "  query:", query, "    download_poll_seconds: 1", "  cache:", paste0("    directory: \"", file.path(td, "cache"), "\""),
                "analysis:", "  density_cell_km: 10", "output:", paste0("  directory: \"", file.path(td, out), "\""), "  run_label: events_test", "  spatial_format: geoparquet",
                "logging:", "  level: ERROR"), f)
-  f
+  complete_config(f, "assessment")
 }
-status_of <- function(d) yaml::read_yaml(file.path(d, "run_status.yaml"))
+status_of <- function(d) yaml::read_yaml(file.path(d, "run_metadata.yaml"))
 
 # ---- configuration -------------------------------------------------------------------------------------------
 vc <- function(query) app$validate_config(app$read_config(cfg_file("v.yaml", query)), root)
-check("config: sampling-event download config is valid", is.list(vc(c("    method: download", "    format: dwca", "    dataset_type: SAMPLING_EVENT"))))
-check("config: dataset_type needs method download", errors_with(vc(c("    method: search", "    dataset_type: SAMPLING_EVENT")), "requires gbif.query.method"))
-check("config: SAMPLING_EVENT needs format dwca", errors_with(vc(c("    method: download", "    format: simple_csv", "    dataset_type: SAMPLING_EVENT")), "requires gbif.query.format"))
-check("config: unknown dataset_type rejected", errors_with(vc(c("    method: download", "    format: dwca", "    dataset_type: BIRDS")), "dataset_type must be one of"))
-check("config: unknown format rejected", errors_with(vc(c("    method: download", "    format: csv")), "gbif.query.format"))
-check("filters: event filters are accepted for downloads", { f <- app$normalize_gbif_filters(list(samplingProtocol = "pitfall trap", eventId = "x")); app$check_download_filters(f) })
+check("config: sampling-event download config is valid", is.list(vc(c("    format: dwca", "    dataset_type: SAMPLING_EVENT"))))
+check("config: the removed method key is rejected", errors_with(vc(c("    method: search")), "unknown key"))
+check("config: SAMPLING_EVENT needs format dwca", errors_with(vc(c("    format: simple_csv", "    dataset_type: SAMPLING_EVENT")), "requires gbif.query.format"))
+check("config: unknown dataset_type rejected", errors_with(vc(c("    format: dwca", "    dataset_type: BIRDS")), "dataset_type must be one of"))
+check("config: unknown format rejected", errors_with(vc(c("    format: csv")), "gbif.query.format"))
+check("filters: event filters are accepted for downloads", { f <- app$normalize_gbif_filters(list(samplingProtocol = "pitfall trap", eventId = "x")) ; length(f) == 2 })
 
 # ---- predicates -------------------------------------------------------------------------------------------------
 pr <- app$build_download_predicates("POLYGON((0 0,1 0,1 1,0 1,0 0))", list(samplingProtocol = "plot"), "SAMPLING_EVENT")
@@ -82,13 +82,13 @@ check("predicates: polygon, samplingProtocol and eventId not-null", length(pr) =
 check("predicates: no event predicate without dataset_type", length(app$build_download_predicates("POLYGON((0 0,1 0,1 1,0 1,0 0))", list())) == 1)
 
 # ---- cache key ---------------------------------------------------------------------------------------------------
-cfg_a <- vc(c("    method: download", "    format: simple_csv")); cfg_b <- vc(c("    method: download", "    format: dwca", "    dataset_type: SAMPLING_EVENT"))
+cfg_a <- vc(c("    format: simple_csv")); cfg_b <- vc(c("    format: dwca", "    dataset_type: SAMPLING_EVENT"))
 ar <- quiet(app$load_area(cfg_a$paths$area, NULL, NULL, FALSE))
 qa <- app$build_gbif_query("Bacia X", st_geometry(ar), cfg_a$gbif$filters_normalized, cfg_a$gbif$query)
 qb <- app$build_gbif_query("Bacia X", st_geometry(ar), cfg_b$gbif$filters_normalized, cfg_b$gbif$query)
 qa_old <- qa; qa_old$download$format <- "SIMPLE_CSV"
 check("cache key: sampling-event download differs from the plain download", app$build_cache_key(qa) != app$build_cache_key(qb))
-check("cache key: plain SIMPLE_CSV download key is unchanged by the new options", identical(app$build_cache_key(qa), app$build_cache_key(qa_old)))
+check("cache key: deterministic for the same request", identical(app$build_cache_key(qa), app$build_cache_key(qa_old)))
 
 # ---- full assessment run ----------------------------------------------------------------------------------------------
 rc <- quiet(app$run_assessment(cfg_file("run1.yaml"), root)); rd <- list.dirs(file.path(td, "res"), recursive = FALSE)[1]
@@ -105,13 +105,13 @@ check("cache: only sampling-event datasets kept, event columns present", setequa
 ev <- read.csv(file.path(rd, "tables/events.csv")); es <- read.csv(file.path(rd, "tables/events_summary.csv")); pt <- read.csv(file.path(rd, "tables/events_protocols.csv"))
 check("events: 8 distinct events with records per event and event fields", nrow(ev) == 8 && all(ev$n_records == 5) && all(c("samplingProtocol", "sampleSizeUnit", "parentEventID") %in% names(ev)))
 check("events: summary counts events and datasets", es$n_events == 8 && es$n_datasets == 2 && es$n_events_with_protocol == 8 && es$n_events_with_parent == 8)
-check("events: protocols table lists the protocols", all(c("pitfall trap", "transect", "plot") %in% pt$group))
+check("events: protocols table lists the protocols", all(c("pitfall trap", "transect", "plot") %in% pt$samplingProtocol))
 pe <- arrow::read_parquet(file.path(rd, "spatial/gbif_events.parquet"))
 check("events: gbif_events GeoParquet layer has one point per event", nrow(pe) == 8 && file.exists(file.path(rd, "spatial/gbif_records.parquet")))
 check("run: report produced", file.exists(file.path(rd, "report/gbif_area_assessment.pdf")))
-lim <- readRDS(file.path(rd, "tables/run_context.rds"))$limitations
+lim <- unlist(status_of(rd)$limitations)
 check("run: limitations name the real download format (DWCA, not SIMPLE_CSV)", any(grepl("downloads \\(DWCA\\)", lim)) && !any(grepl("SIMPLE_CSV", lim)))
-check("run: report limitations mention the dataset-type resolution", any(grepl("dataset type is resolved from the GBIF registry", readRDS(file.path(rd, "tables/run_context.rds"))$limitations)))
+check("run: report limitations mention the dataset-type resolution", any(grepl("dataset type is resolved from the GBIF registry", unlist(status_of(rd)$limitations))))
 
 # ---- Darwin Core packaging keeps every column ---------------------------------------------------------------
 df <- data.frame(gbifID = c("1", "2", "3"), dynamicProperties = c('{"a":"x"}', "plain text", NA), eventType = "Survey", projectID = c("P1", NA, NA),

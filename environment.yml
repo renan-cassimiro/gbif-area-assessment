@@ -1,38 +1,34 @@
-
 name: gbif-area-assessment
-
 channels:
   - conda-forge
   - nodefaults
-
 dependencies:
-  # R e Jupyter
   - r-base=4.4
   - r-irkernel
-
-  # Dependências geoespaciais
+  # geoespacial
   - gdal
   - geos
   - proj
   - r-sf
   - r-terra
-  - r-stars
-  - r-raster
-  - r-sp
-
-  # Manipulação de dados
+  # dados, gráficos e saídas
+  - r-rgbif>=3.9
   - r-arrow
   - r-dplyr
   - r-data.table
   - r-tidyr
-  - r-readr
-  - r-jsonlite
-  - r-yaml
-
-  # Análise e visualização
   - r-ggplot2
-  - r-vegan
-
-  # Outros
-  - r-rgbif
-  - r-devtools
+  - r-yaml
+  - r-rlang
+  - r-logger
+  - r-zip
+  # relatório PDF (é preciso também um motor LaTeX: tinytex::install_tinytex())
+  - r-rmarkdown
+  - r-knitr
+  - r-tinytex
+  - pandoc
+  # somente para input.area.mode: draw
+  - r-mapedit
+  - r-leaflet
+  - r-shiny
+  - r-rstudioapi

@@ -12,8 +12,7 @@
 
 #' Typed registry of well-known GBIF occurrence filters
 #'
-#' Filters not listed here are still accepted when they are arguments of
-#' [rgbif::occ_data()] (generic validation).
+#' Only these filters are accepted; each becomes a download predicate.
 #'
 #' @return A named list of filter specifications (`type`, optional `values`).
 #' @keywords internal
@@ -37,19 +36,14 @@ gbif_filter_registry <- function() {
   reg
 }
 
-# Arguments of occ_data() that are technical (query mechanics), not filters.
-.gbif_reserved_args <- function() {
-  fm <- names(formals(rgbif::occ_data))
-  c("x", "geometry", "geom_big", "geom_size", "geom_n", "limit", "start", "curlopts",
-    "skip_validate", "spellCheck", "hl", "return", "facet", "facetMincount",
-    "facetMultiselect", "facetLimit", "facetOffset",
-    fm[grepl("^facet", fm)])
-}
-
 .as_chr <- function(nm, val) {
   v <- unlist(val, use.names = FALSE)
   if (is.null(v) || length(v) == 0 || anyNA(v)) abort_config("filter '", nm, "' has empty or NA values")
   as.character(v)
+}
+
+.is_iso_date <- function(x) {
+  grepl("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", x) && !is.na(as.Date(x, format = "%Y-%m-%d"))
 }
 
 .normalize_range <- function(nm, val, kind) {
@@ -61,8 +55,9 @@ gbif_filter_registry <- function() {
     ok <- switch(kind,
                  int = grepl("^-?[0-9]+$", x),
                  num = grepl("^-?[0-9]+(\\.[0-9]+)?$", x),
-                 date = grepl("^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$", x))
-    if (!ok) abort_config("filter '", nm, "' has an invalid value: ", x)
+                 date = .is_iso_date(x))
+    if (!ok) abort_config("filter '", nm, "' has an invalid value: ", x,
+                          if (kind == "date") " (expected an existing date as yyyy-mm-dd)")
     x
   }
   if (is.list(val)) {
@@ -75,7 +70,7 @@ gbif_filter_registry <- function() {
     s <- as.character(val)
     if (grepl(",", s, fixed = TRUE)) {
       p <- trimws(strsplit(s, ",", fixed = TRUE)[[1]])
-      if (length(p) != 2) abort_config("filter '", nm, "' range must be 'min,max'")
+      if (length(p) != 2 || lengths(regmatches(s, gregexpr(",", s))) != 1) abort_config("filter '", nm, "' range must be 'min,max'")
       lo <- parse1(p[1]); hi <- parse1(p[2])
     } else {
       return(parse1(s))
@@ -84,7 +79,7 @@ gbif_filter_registry <- function() {
   if (kind %in% c("int", "num") && as.numeric(lo) > as.numeric(hi)) {
     abort_config("filter '", nm, "': min (", lo, ") is greater than max (", hi, ")")
   }
-  if (kind == "date" && nchar(lo) == nchar(hi) && lo > hi) {
+  if (kind == "date" && lo > hi) {
     abort_config("filter '", nm, "': min (", lo, ") is after max (", hi, ")")
   }
   if (nm == "month" && (as.numeric(lo) < 1 || as.numeric(hi) > 12)) abort_config("filter 'month' must be within 1-12")
@@ -93,6 +88,7 @@ gbif_filter_registry <- function() {
 }
 
 .normalize_filter_value <- function(nm, val, spec) {
+  if (spec$type != "range" && !is.null(names(val))) abort_config("filter '", nm, "' must be a value or a list of values")
   switch(spec$type,
     enum = {
       v <- .as_chr(nm, val)
@@ -108,8 +104,8 @@ gbif_filter_registry <- function() {
       unique(v)
     },
     integer = {
-      v <- suppressWarnings(as.numeric(unlist(val, use.names = FALSE)))
-      if (length(v) == 0 || anyNA(v) || any(v != round(v))) abort_config("filter '", nm, "' must be integer key(s)")
+      v <- unlist(val, use.names = FALSE)
+      if (length(v) == 0 || !is.numeric(v) || anyNA(v) || any(v != round(v))) abort_config("filter '", nm, "' must be integer key(s)")
       unique(v)
     },
     logical = {
@@ -117,21 +113,15 @@ gbif_filter_registry <- function() {
       val
     },
     range = .normalize_range(nm, val, spec$kind),
-    generic = {
-      if (is.list(val) || length(val) == 0) abort_config("filter '", nm, "' must be a scalar or a list of scalars")
-      v <- unlist(val, use.names = FALSE)
-      if (anyNA(v)) abort_config("filter '", nm, "' has NA values")
-      unique(v)
-    },
     abort_config("internal: unknown filter type for '", nm, "'")
   )
 }
 
 #' Validate and normalise GBIF filters
 #'
-#' Checks filter names (against the registry and the arguments of
-#' [rgbif::occ_data()]), value types, allowed values, ranges and
-#' incompatibilities. Filters set to `null` are ignored.
+#' Checks filter names against the registry, value types, allowed values,
+#' ranges and incompatibilities. Filters set to `null` are ignored.
+#' `eventDate` and `lastInterpreted` only accept `yyyy-mm-dd`.
 #'
 #' @param filters Named list from the YAML `gbif.filters` section.
 #' @return A named list of normalised filter values (character/numeric
@@ -143,22 +133,15 @@ normalize_gbif_filters <- function(filters) {
     abort_config("gbif.filters must be a mapping of filter names to values")
   }
   reg <- gbif_filter_registry()
-  valid_args <- setdiff(names(formals(rgbif::occ_data)), .gbif_reserved_args())
   out <- list()
   for (nm in names(filters)) {
     val <- filters[[nm]]
     if (is.null(val)) { lg_debug("Filter '", nm, "' is null and was ignored"); next }
-    if (nm %in% .gbif_reserved_args()) {
-      abort_config("'", nm, "' is controlled by the tool and cannot be set as a filter")
-    }
     spec <- reg[[nm]]
     if (is.null(spec)) {
-      if (!nm %in% valid_args) {
-        hint <- agrep(nm, c(names(reg), valid_args), value = TRUE, max.distance = 0.2)
-        abort_config("unknown GBIF filter '", nm, "'",
-                     if (length(hint)) paste0(". Did you mean: ", paste(unique(hint), collapse = ", "), "?") else "")
-      }
-      spec <- list(type = "generic")
+      hint <- agrep(nm, names(reg), value = TRUE, max.distance = 0.2)
+      abort_config("unknown GBIF filter '", nm, "'",
+                   if (length(hint)) paste0(". Did you mean: ", paste(hint, collapse = ", "), "?") else "")
     }
     out[[nm]] <- .normalize_filter_value(nm, val, spec)
   }
@@ -166,50 +149,4 @@ normalize_gbif_filters <- function(filters) {
     abort_config("hasCoordinate = false is incompatible with the spatial (geometry) query, which only returns georeferenced records")
   }
   out
-}
-
-#' Expand multi-valued filters into single-valued query sets
-#'
-#' Multi-valued filters (e.g. several `basisOfRecord` values) are executed as
-#' one request per combination (OR semantics within a filter) and merged later,
-#' which does not depend on how a given rgbif version encodes vectors.
-#'
-#' @param filters Normalised filters from [normalize_gbif_filters()].
-#' @param max_combinations Maximum number of requests allowed.
-#' @return A list of argument lists, one per request.
-#' @keywords internal
-expand_filter_sets <- function(filters, max_combinations = 50L) {
-  if (length(filters) == 0) return(list(list()))
-  grid <- expand.grid(lapply(filters, function(v) seq_along(v)), KEEP.OUT.ATTRS = FALSE)
-  if (nrow(grid) > max_combinations) {
-    abort_config("filters expand to ", nrow(grid), " requests (limit ", max_combinations,
-                 "; see gbif.query.max_filter_combinations)")
-  }
-  lapply(seq_len(nrow(grid)), function(i) {
-    set <- lapply(names(filters), function(nm) filters[[nm]][grid[i, nm]])
-    stats::setNames(set, names(filters))
-  })
-}
-
-#' Defaults of rgbif that would act as implicit filters
-#'
-#' Some `rgbif::occ_data()` arguments have non-NULL defaults (notably
-#' `occurrenceStatus = "PRESENT"` in recent versions). To avoid silently adding
-#' scientific filters, every such argument not configured by the user is
-#' explicitly set to `NULL`.
-#'
-#' @param configured Names of filters set by the user.
-#' @return A named list of `NULL`s (arguments to override).
-#' @keywords internal
-rgbif_default_overrides <- function(configured) {
-  fm <- formals(rgbif::occ_data)
-  cand <- setdiff(names(fm), c(.gbif_reserved_args(), configured))
-  hit <- character()
-  for (nm in cand) {
-    if (identical(fm[[nm]], quote(expr = ))) next
-    if (is.null(fm[[nm]])) next
-    hit <- c(hit, nm)
-  }
-  if (length(hit)) lg_debug("rgbif default arguments overridden with NULL: ", paste(hit, collapse = ", "))
-  stats::setNames(vector("list", length(hit)), hit)
 }

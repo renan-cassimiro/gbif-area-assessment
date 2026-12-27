@@ -83,26 +83,21 @@ git_info <- function(root) {
        dirty = length(status) > 0)
 }
 
-#' renv and session information for the report
-#' @param root Project root.
-#' @return List describing R, platform, renv state and key package versions.
+#' Environment information for the report and run metadata
+#' @return R, platform, conda environment, package and system library versions.
 #' @keywords internal
-environment_info <- function(root) {
-  lock <- file.path(root, "renv.lock")
-  proj <- Sys.getenv("RENV_PROJECT", unset = "")
-  active <- nzchar(proj) && identical(normalizePath(proj, mustWork = FALSE),
-                                      normalizePath(root, mustWork = FALSE))
-  pkgs <- c("rgbif", "sf", "dplyr", "tidyr", "ggplot2", "logger", "yaml", "terra", "rmarkdown", "knitr")
+environment_info <- function() {
+  pkgs <- c("rgbif", "sf", "terra", "arrow", "dplyr", "data.table", "tidyr", "ggplot2", "logger", "yaml",
+            "zip", "rmarkdown", "knitr", "rlang")
   versions <- vapply(pkgs, function(p) {
     tryCatch(as.character(utils::packageVersion(p)), error = function(e) NA_character_)
   }, character(1))
   list(
     r_version = R.version.string,
     platform = R.version$platform,
-    renv_active = active,
-    renv_lock_present = file.exists(lock),
-    renv_lock_md5 = if (file.exists(lock)) unname(tools::md5sum(lock)) else NA_character_,
-    package_versions = as.list(versions)
+    conda_env = Sys.getenv("CONDA_DEFAULT_ENV", unset = NA_character_),
+    package_versions = as.list(versions),
+    system_libraries = if (requireNamespace("sf", quietly = TRUE)) as.list(sf::sf_extSoftVersion()) else NULL
   )
 }
 

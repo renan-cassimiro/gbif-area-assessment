@@ -108,7 +108,7 @@ load_area <- function(path, layer = NULL, id_column = NULL, fix_invalid = FALSE)
 draw_area <- function() {
   for (p in c("mapedit", "leaflet", "shiny")) {
     if (!requireNamespace(p, quietly = TRUE)) {
-      stop("Package '", p, "' is required for mode = \"draw\". Install it with renv::install(\"", p, "\").", call. = FALSE)
+      stop("Package '", p, "' is required for mode = \"draw\". Install it in the conda environment (r-", p, ").", call. = FALSE)
     }
   }
   in_rstudio <- requireNamespace("rstudioapi", quietly = TRUE) && rstudioapi::isAvailable()

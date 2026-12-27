@@ -3,24 +3,6 @@
 .GBIF_DATASET_TYPES <- c("OCCURRENCE", "CHECKLIST", "METADATA", "SAMPLING_EVENT", "MATERIAL_ENTITY")
 .DOWNLOAD_FAILED <- c("CANCELLED", "KILLED", "FAILED", "FILE_ERASED")
 
-#' Check that all filters can be expressed as download predicates
-#'
-#' In this version only the typed filters of the registry (see
-#' [gbif_filter_registry()]) are supported by the download method.
-#'
-#' @param filters Normalised filters from [normalize_gbif_filters()].
-#' @return `TRUE`, invisibly; errors otherwise.
-#' @export
-check_download_filters <- function(filters) {
-  bad <- setdiff(names(filters), names(gbif_filter_registry()))
-  if (length(bad)) {
-    abort_config("filter(s) not supported with gbif.query.method = \"download\" in this version: ",
-                 paste(bad, collapse = ", "), ". Supported: ",
-                 paste(names(gbif_filter_registry()), collapse = ", "))
-  }
-  invisible(TRUE)
-}
-
 .range_predicates <- function(nm, v, kind) {
   conv <- if (kind == "date") identity else as.numeric
   if (!grepl(",", v, fixed = TRUE)) return(list(rgbif::pred(nm, conv(v))))
@@ -110,10 +92,35 @@ filter_records_by_dataset_type <- function(records, type, retry) {
                                       registry_fetched_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z")))
 }
 
+# GBIF download keys, e.g. "0001234-240229165702484"
+.DOWNLOAD_KEY_PATTERN <- "^[0-9]{7}-[0-9]{15}$"
+
+#' Read and validate a pending download request
+#'
+#' A malformed file, or one written for another query, stops the run: a new
+#' request is never made as a silent fallback.
+#'
+#' @param path Path of `download_pending.yaml`.
+#' @param cache_key Cache key of the current query.
+#' @return The GBIF download key.
+#' @keywords internal
+read_pending_download <- function(path, cache_key) {
+  fail <- function(why) {
+    stop("Invalid pending download file (", why, "): ", path,
+         ". No new request was made; check the download on gbif.org and fix or delete the file.", call. = FALSE)
+  }
+  p <- tryCatch(yaml::read_yaml(path), error = function(e) fail(paste("unreadable YAML:", conditionMessage(e))))
+  if (!is.list(p)) fail("not a mapping")
+  key <- p$download_key
+  if (!is.character(key) || length(key) != 1 || !grepl(.DOWNLOAD_KEY_PATTERN, key)) fail("missing or malformed download_key")
+  if (!identical(p$cache_key, cache_key)) fail("cache_key does not match the current query")
+  key
+}
+
 #' Get records through a GBIF occurrence download
 #'
 #' Requests (or resumes) an asynchronous download, waits for it, downloads and
-#' imports the SIMPLE_CSV file. The pending request key is stored in
+#' imports the file (SIMPLE_CSV or DWCA). The pending request key is stored in
 #' `work_dir`, so an interrupted run resumes instead of requesting again.
 #' Requires `GBIF_USER`, `GBIF_PWD` and `GBIF_EMAIL` environment variables.
 #'
@@ -122,7 +129,8 @@ filter_records_by_dataset_type <- function(records, type, retry) {
 #' @param wait_minutes Maximum waiting time for GBIF to prepare the file.
 #' @param poll_seconds Seconds between status checks.
 #' @param keep_zip Keep the downloaded zip after import.
-#' @return A list with `records` (tibble) and `meta` (download key, DOI, ...).
+#' @return A list with `records` (tibble), `meta` (download key, DOI, ...) and
+#'   `pending` (request file, to be removed by the caller once records are stored).
 #' @export
 query_gbif_download <- function(query, work_dir, wait_minutes, poll_seconds, keep_zip = FALSE) {
   missing_env <- Filter(function(v) !nzchar(Sys.getenv(v)), c("GBIF_USER", "GBIF_PWD", "GBIF_EMAIL"))
@@ -135,15 +143,19 @@ query_gbif_download <- function(query, work_dir, wait_minutes, poll_seconds, kee
   retry <- function(fn, what) .with_retry(fn, query$max_retries, query$retry_wait_seconds, what)
 
   if (file.exists(pending)) {
-    key <- yaml::read_yaml(pending)$download_key
+    key <- read_pending_download(pending, query$cache_key)
     lg_info("Resuming previously requested GBIF download: ", key)
   } else {
     preds <- build_download_predicates(query$geometry, query$filters, query$download$dataset_type)
     lg_info("Requesting GBIF download (", query$download$format, ") for area '", query$area_id, "'")
     req <- do.call(rgbif::occ_download, c(preds, list(format = query$download$format)))
     key <- as.character(req)[1]
-    yaml::write_yaml(list(download_key = key, area_id = query$area_id,
-                          requested_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z")), pending)
+    tmp <- paste0(pending, ".tmp")
+    yaml::write_yaml(list(download_key = key, cache_key = query$cache_key, area_id = query$area_id,
+                          requested_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z")), tmp)
+    if (!isTRUE(file.rename(tmp, pending))) {
+      stop("GBIF download ", key, " was requested but its pending file could not be written: ", pending, call. = FALSE)
+    }
     lg_info("GBIF download requested: ", key)
   }
 
@@ -187,10 +199,10 @@ query_gbif_download <- function(query, work_dir, wait_minutes, poll_seconds, kee
     type_filter <- ft$info
   }
   if (!keep_zip) unlink(zipdir, recursive = TRUE)
-  unlink(pending)
   lg_info("Records imported from download: ", NROW(records), " (DOI: ", meta$doi %||% "n/a", ")")
   list(
     records = records,
+    pending = pending,
     meta = list(
       queried_at = as.character(meta$created %||% format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z")),
       n_records = NROW(records),

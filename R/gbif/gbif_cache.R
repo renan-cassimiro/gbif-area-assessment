@@ -1,5 +1,9 @@
 # Local cache of raw GBIF responses --------------------------------------------
 
+# Schema 2: records obtained only through occ_download. Schema 1 entries (which
+# could come from the removed search API) are rejected, never reinterpreted.
+.CACHE_SCHEMA_VERSION <- 2L
+
 .sort_filters <- function(filters) {
   if (length(filters) == 0) return(list())
   filters <- filters[order(names(filters))]
@@ -9,8 +13,8 @@
 #' Build the deterministic cache key of a query
 #'
 #' The key hashes the geometry (WKT, 6 decimals), the normalised filters, the
-#' rgbif defaults that were overridden, the API identifier and the cache schema
-#' version. File names play no role.
+#' download format, the dataset type and the cache schema version. File names
+#' play no role.
 #'
 #' @param query List from [build_gbif_query()].
 #' @return A 32-character hash string.
@@ -18,19 +22,12 @@
 build_cache_key <- function(query) {
   canon <- list(
     schema = .CACHE_SCHEMA_VERSION,
-    api = "gbif-occurrence-search-v1",
+    api = "gbif-occurrence-download-v1",
     geometry = query$geometry,
     filters = .sort_filters(query$filters),
-    null_overrides = sort(names(query$null_overrides))
+    format = query$download$format,
+    dataset_type = query$download$dataset_type
   )
-  if (identical(query$method, "download")) {
-    canon$method <- "download"
-    # added only when different from the plain SIMPLE_CSV download, so earlier cache keys stay valid
-    if (!is.null(query$download$dataset_type) || !identical(query$download$format %||% "SIMPLE_CSV", "SIMPLE_CSV")) {
-      canon$format <- query$download$format
-      canon$dataset_type <- query$download$dataset_type
-    }
-  }
   rlang::hash(yaml::as.yaml(canon))
 }
 
@@ -51,8 +48,9 @@ find_cached_query <- function(cache_dir, key) {
 
 #' Save raw GBIF records and metadata to the cache
 #'
-#' An existing entry with the same key is moved to `archive/<timestamp>/`
-#' before the new one is written.
+#' Both files are written to temporary names and checked before anything else
+#' changes. An existing entry is moved to `archive/<timestamp>/`. Every move is
+#' verified; an entry is only valid when `records.rds` and `meta.yaml` both exist.
 #'
 #' @param cache_dir Cache root directory.
 #' @param key Cache key.
@@ -63,16 +61,26 @@ find_cached_query <- function(cache_dir, key) {
 save_gbif_cache <- function(cache_dir, key, records, meta) {
   p <- .cache_paths(cache_dir, key)
   ensure_dir(p$dir)
-  if (file.exists(p$records) || file.exists(p$meta)) {
-    arch <- file.path(p$dir, "archive", format(Sys.time(), "%Y%m%d_%H%M%S", tz = "UTC"))
+  tmp <- c(tempfile("tmp_", p$dir, ".rds"), tempfile("tmp_", p$dir, ".yaml"))
+  on.exit(unlink(tmp), add = TRUE)
+  saveRDS(records, tmp[1])
+  yaml::write_yaml(meta, tmp[2])
+  size <- file.size(tmp)
+  if (anyNA(size) || any(size == 0)) stop("Could not write the cache entry: ", p$dir, call. = FALSE)
+  move <- function(from, to) {
+    if (!isTRUE(file.rename(from, to))) stop("Could not move ", from, " to ", to, "; the cache entry was not saved.", call. = FALSE)
+  }
+  old <- c(p$records, p$meta)[file.exists(c(p$records, p$meta))]
+  if (length(old)) {
+    stamp <- file.path(p$dir, "archive", format(Sys.time(), "%Y%m%d_%H%M%S", tz = "UTC"))
+    arch <- stamp; i <- 1L
+    while (dir.exists(arch)) { i <- i + 1L; arch <- paste0(stamp, "_", i) }
     ensure_dir(arch)
-    for (f in c(p$records, p$meta)) if (file.exists(f)) file.rename(f, file.path(arch, basename(f)))
+    for (f in old) move(f, file.path(arch, basename(f)))
     lg_info("Previous cache version archived at: ", arch)
   }
-  tmp <- tempfile(tmpdir = p$dir, fileext = ".rds")
-  saveRDS(records, tmp)
-  file.rename(tmp, p$records)
-  yaml::write_yaml(meta, p$meta)
+  move(tmp[1], p$records)
+  tryCatch(move(tmp[2], p$meta), error = function(e) { unlink(p$records); stop(e) })
   lg_info("Raw GBIF response cached (", NROW(records), " records): ", p$dir)
   invisible(p$dir)
 }
